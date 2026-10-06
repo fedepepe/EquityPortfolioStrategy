@@ -79,6 +79,8 @@ backtest.plot_cum_wealth()
 
 ## Data and outputs
 
+Index constituents are fetched at download time: the S&P 500 from Wikipedia, the STOXX Europe 600 from the latest public selection list on [stoxx.com](https://www.stoxx.com/selection-lists) (downloaded with `curl`; a copy is kept in `STOXXE600/selection_lists/` and used when the site is unreachable). STOXX identifies stocks by Reuters codes, which are translated to Yahoo symbols once and stored in `STOXXE600/yahoo_symbols.csv`; edit that file to correct a symbol (rows already in it are never overwritten).
+
 Cached data lives in `SP500/` and `STOXXE600/` (see `equity_strategy/data/downloader.py` for the file layout). Transaction fees and the data lag per universe are read from `parameters.pkl`. Backtest results are written to `<dataset>/results/`, and allocations to `predictions/`. A single (non-sweep) backtest also saves, per weighting method, the target weights at every rebalancing date to `<dataset>/results/_<date>_<n_stocks>_<algorithm>_<method>_<window>_<rebalance>_allocation.xlsx` (first column the rebalancing date, then one column per ticker; 0 = not held).
 
 ## Project structure
@@ -88,7 +90,7 @@ Cached data lives in `SP500/` and `STOXXE600/` (see `equity_strategy/data/downlo
 | `equity_strategy/cli.py` | Command-line entry point |
 | `equity_strategy/pipeline.py` | High-level workflows: download, build a backtest from cached data, sweeps, allocations |
 | `equity_strategy/definitions.py`, `strategies.py`, `config.py` | Enums, strategy sets, paths and constants |
-| `equity_strategy/data/` | Yahoo Finance download and caching (`downloader.py`), price cleaning and realized volatility (`yahoo_tools.py`), index constituents (`universes.py`) |
+| `equity_strategy/data/` | Yahoo Finance download and caching (`downloader.py`), price cleaning and realized volatility (`yahoo_tools.py`), index constituents (`universes.py`, STOXX selection lists in `stoxx.py`) |
 | `equity_strategy/selection/` | `StockPicker` algorithms and the SEV dependence measure |
 | `equity_strategy/portfolio/` | `Portfolio` bookkeeping and weighting, mean-variance optimization, performance metrics |
 | `equity_strategy/backtest/` | `PortfolioBacktest` engine and results persistence |
