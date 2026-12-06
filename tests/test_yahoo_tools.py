@@ -81,3 +81,46 @@ def test_adjust_stk_prices_scales_float16_days_to_daily_close():
 
     assert adjusted["A"].iloc[1] == pytest.approx(5.5)
     assert adjusted["B"].iloc[-1] == pytest.approx(40.0)
+
+
+@pytest.mark.parametrize("tz", ["Europe/Berlin", "Europe/London", "Europe/Helsinki", "America/New_York", None])
+def test_exchange_dates_keeps_the_local_trading_date(tz):
+    local_midnights = pd.date_range("2026-10-01", periods=3, freq="D", tz=tz)
+
+    dates = yahoo_tools.exchange_dates(local_midnights)
+
+    assert list(dates) == list(pd.date_range("2026-10-01", periods=3, freq="D", tz="UTC"))
+
+
+def _daily_history(tz: str, close: list[float]) -> pd.DataFrame:
+    # Yahoo daily bars are stamped at local midnight; a summer week, Monday to Friday
+    index = pd.date_range("2026-07-06", periods=len(close), freq="B", tz=tz)
+    return pd.DataFrame({"Open": close, "Close": close}, index=index)
+
+
+def test_download_stock_data_puts_every_time_zone_on_one_row_per_trading_day(monkeypatch):
+    histories = {"SAP.DE": _daily_history("Europe/Berlin", [100.0, 101, 102, 103, 104]),
+                 "AZN.L": _daily_history("Europe/London", [50.0, 51, 52, 53, 54])}
+    monkeypatch.setattr(yahoo_tools, "get_tickers", lambda dataset: list(histories))
+    monkeypatch.setattr(yahoo_tools.yf, "Ticker", lambda ticker: type(
+        "Ticker", (), {"history": lambda self, **kwargs: histories[ticker].copy()})())
+    monkeypatch.setattr(yahoo_tools.time, "sleep", lambda seconds: None)
+
+    daily = yahoo_tools.download_stock_data("STOXXE600", None, None, "1d")
+
+    assert list(yahoo_tools.day_labels(daily.index)) == ["2026-07-06", "2026-07-07", "2026-07-08",
+                                                          "2026-07-09", "2026-07-10"]
+    assert daily["Close"].notna().all().all()
+    assert daily.loc["2026-07-10", ("Close", "SAP.DE")].item() == 104.0
+
+
+def test_adjust_stk_prices_finds_the_daily_close_of_a_summer_friday():
+    # intraday bars of Friday 2026-07-10 in Frankfurt (CEST), stored in UTC
+    index = pd.date_range("2026-07-10 07:00", periods=3, freq="min", tz="UTC")
+    intraday = pd.DataFrame({"SAP.DE": [100.0, 101.0, 102.0]}, index=index)
+    daily_close = pd.DataFrame({"SAP.DE": [51.0]},
+                               index=yahoo_tools.exchange_dates(pd.DatetimeIndex(["2026-07-10"], tz="Europe/Berlin")))
+
+    adjusted = yahoo_tools.adjust_stk_prices({"2026-07-10": intraday}, daily_close)["2026-07-10"]
+
+    assert adjusted["SAP.DE"].iloc[-1] == pytest.approx(51.0)

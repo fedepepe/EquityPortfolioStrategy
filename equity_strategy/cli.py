@@ -1,11 +1,13 @@
 """Command-line interface: ``python -m equity_strategy <command> [options]``."""
 import argparse
 import logging
+from pathlib import Path
 
 import matplotlib.pyplot as plt
 
-from equity_strategy import pipeline, strategies
+from equity_strategy import config, pipeline, strategies
 from equity_strategy.backtest.backtest import PortfolioBacktest
+from equity_strategy.data import backup
 from equity_strategy.definitions import ALL_WEIGHT_METHODS, Algorithms, StockUniverses
 from equity_strategy.portfolio.metrics import PerfMetric
 
@@ -33,9 +35,24 @@ def _backtest(args: argparse.Namespace) -> None:
     backtest.backtest()
     backtest.plot_cum_wealth()
 
+    _print_last_trades(backtest)
     print(f"Allocation at {backtest.prices.index[-1]}:")
     for allocation in backtest.allocate().values():
         print(pipeline.allocation_table(allocation))
+
+
+def _print_last_trades(backtest: PortfolioBacktest) -> None:
+    date = backtest.last_rebalancing_date
+    if date is None:
+        return
+    for method in backtest.weight_methods:
+        trades = backtest.last_rebalancing_trades(method)
+        print(f"Trades at the last rebalancing ({date:%Y-%m-%d}), {method}:")
+        if trades.empty:
+            print("  none (the portfolio already matched its targets)")
+            continue
+        trades["Quantity"] = trades["Quantity"].astype(int)
+        print(trades.to_string(index=False, float_format=lambda value: f"{value:,.2f}"))
 
 
 def _plot_heatmaps(backtest: PortfolioBacktest) -> None:
@@ -64,6 +81,24 @@ def _plot_sweep(args: argparse.Namespace) -> None:
 def _allocate(args: argparse.Namespace) -> None:
     for path in pipeline.save_allocations(strategies.TOP_STRATEGIES):
         print(f"Saved {path}")
+
+
+def _backup(args: argparse.Namespace) -> None:
+    destination = Path(args.destination)
+    try:
+        # check every dataset before touching any file
+        plans = {dataset: backup.plan_backup(dataset, destination) for dataset in args.datasets}
+        for dataset, actions in plans.items():
+            print(f"{dataset} -> {destination / dataset}")
+            print(backup.format_plan(actions))
+        if not args.execute:
+            print("Dry run: nothing was copied or moved. Add --execute to carry out the plan.")
+            return
+        for actions in plans.values():
+            backup.run_backup(actions)
+    except backup.BackupError as error:
+        logging.getLogger(__name__).warning("%s", error)
+        raise SystemExit(1) from None
 
 
 def build_parser() -> argparse.ArgumentParser:
@@ -104,6 +139,14 @@ def build_parser() -> argparse.ArgumentParser:
 
     allocate = commands.add_parser("allocate", help="save the current allocation of strategies.TOP_STRATEGIES")
     allocate.set_defaults(handler=_allocate)
+
+    backup_command = commands.add_parser("backup", help="copy the data the code needs and move merged raw "
+                                                        "downloads to <destination>/<dataset>")
+    backup_command.add_argument("destination", nargs="?", default=str(config.BACKUP_ROOT),
+                                help=f"backup root folder (default: {config.BACKUP_ROOT})")
+    backup_command.add_argument("--datasets", nargs="+", choices=DATASETS, default=DATASETS)
+    backup_command.add_argument("--execute", action="store_true", help="carry out the plan (default: only show it)")
+    backup_command.set_defaults(handler=_backup)
     return parser
 
 

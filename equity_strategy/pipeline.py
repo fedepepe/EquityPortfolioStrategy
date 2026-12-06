@@ -46,6 +46,7 @@ def create_backtest(dataset: str, **backtest_options) -> PortfolioBacktest:
                              volatility=stock_data.volatility,
                              market_cap=stock_data.market_cap,
                              benchmark_index=market_data.index,
+                             currencies=downloader.get_currencies(),
                              **options)
 
 

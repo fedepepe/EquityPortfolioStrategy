@@ -2,7 +2,8 @@
 
 STOXX publishes a monthly selection list per index; the file with prefix ``slpublic`` is
 freely accessible. It lists the index members (rows with an ``Index Membership``) and the
-candidates that did not make it, identified by Reuters instrument codes (RICs).
+candidates that did not make it, identified by Reuters instrument codes (RICs). The list of a
+review month can come without members marked; the previous list is then used.
 
 RICs often differ from Yahoo Finance symbols (``SIEGn.DE`` is ``SIE.DE``, ``TTEF.PA`` is
 ``TTE.PA``), so each RIC is resolved once and the result is cached in a CSV file that can be
@@ -142,7 +143,28 @@ def read_selection_list(path: Path) -> pd.DataFrame:
 
 def index_members(selection_list: pd.DataFrame) -> pd.DataFrame:
     """Rows of the index members (the other rows are candidates that were not selected)."""
+    if "Index Membership" not in selection_list.columns:
+        return selection_list.iloc[:0]
     return selection_list[selection_list["Index Membership"].notna()].reset_index(drop=True)
+
+
+def current_members(index_symbol: str, snapshot_dir: Path) -> pd.DataFrame:
+    """Index members from the latest selection list that marks them.
+
+    The list of a quarterly review month (e.g. December) is published before the review is
+    completed and leaves ``Index Membership`` empty; the members of the most recent earlier
+    list stay valid until the review takes effect.
+    """
+    members = index_members(download_selection_list(index_symbol, snapshot_dir))
+    if not members.empty:
+        return members
+    for snapshot in sorted(snapshot_dir.glob(f"slpublic_{index_symbol.lower()}_*.csv"), reverse=True):
+        members = index_members(read_selection_list(snapshot))
+        if not members.empty:
+            logger.warning("The latest %s selection list marks no index members (published before the "
+                           "quarterly review is completed); using the members in %s.", index_symbol, snapshot.name)
+            return members
+    raise RuntimeError(f"No {index_symbol} selection list in {snapshot_dir} marks the index members.")
 
 
 # ----- RIC to Yahoo symbol -----
@@ -265,7 +287,7 @@ def resolve_yahoo_symbols(members: pd.DataFrame, mapping_file: Path) -> pd.DataF
 
 @cache
 def _cached_constituents(index_symbol: str, data_dir: Path) -> tuple[str, ...]:
-    members = index_members(download_selection_list(index_symbol, data_dir / "selection_lists"))
+    members = current_members(index_symbol, data_dir / "selection_lists")
     resolved = resolve_yahoo_symbols(members, data_dir / "yahoo_symbols.csv")
     symbols = resolved["Yahoo_Symbol"].dropna()
     symbols = symbols[symbols != ""]

@@ -132,6 +132,42 @@ def test_download_selection_list_falls_back_to_the_latest_local_copy(tmp_path, m
     assert len(selection_list) == len(ROWS)
 
 
+def _review_month_csv(path):
+    """A list published before the quarterly review is completed: no member is marked."""
+    rows = [";".join(field if i != 11 else "" for i, field in enumerate(row.split(";"))) for row in ROWS]
+    path.write_text("\n".join([HEADER, *rows]) + "\n")
+    return path
+
+
+def test_current_members_fall_back_to_the_last_list_that_marks_them(tmp_path, monkeypatch, caplog):
+    _selection_list_csv(tmp_path / "slpublic_sxxp_20261001.csv")
+    _review_month_csv(tmp_path / "slpublic_sxxp_20261102.csv")  # an older unmarked list is skipped too
+    content = _review_month_csv(tmp_path / "source.csv").read_bytes()
+    monkeypatch.setattr(stoxx, "find_public_selection_list",
+                        lambda symbol, cookie_jar: "https://www.stoxx.com/x/slpublic_sxxp_20261201.csv")
+    monkeypatch.setattr(stoxx, "_curl", lambda url, cookie_jar: content)
+
+    members = stoxx.current_members("SXXP", tmp_path)
+
+    assert list(members["RIC"]) == ["ASML.AS", "SIEGn.DE", "BAYGn.DE"]
+    assert "marks no index members" in caplog.text and "slpublic_sxxp_20261001.csv" in caplog.text
+    assert (tmp_path / "slpublic_sxxp_20261201.csv").is_file()  # the new list is still kept
+
+
+def test_current_members_fail_when_no_list_marks_them(tmp_path, monkeypatch):
+    _review_month_csv(tmp_path / "slpublic_sxxp_20261201.csv")
+    monkeypatch.setattr(stoxx, "find_public_selection_list", _offline)
+
+    with pytest.raises(RuntimeError, match="marks the index members"):
+        stoxx.current_members("SXXP", tmp_path)
+
+
+def test_index_members_of_a_list_without_the_membership_column_is_empty(tmp_path):
+    selection_list = stoxx.read_selection_list(_selection_list_csv(tmp_path / "list.csv"))
+
+    assert stoxx.index_members(selection_list.drop(columns="Index Membership")).empty
+
+
 def test_download_selection_list_fails_without_network_or_local_copy(tmp_path, monkeypatch):
     monkeypatch.setattr(stoxx, "find_public_selection_list", _offline)
 
