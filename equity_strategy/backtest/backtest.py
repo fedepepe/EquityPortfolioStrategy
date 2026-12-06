@@ -15,17 +15,20 @@ from pathlib import Path
 import matplotlib.pyplot as plt
 import numpy as np
 import pandas as pd
-import statsmodels.api as sm
 
 from equity_strategy import config, plotting
 from equity_strategy.backtest import results as results_io
 from equity_strategy.portfolio.metrics import PerfMetric, metric_template
-from equity_strategy.portfolio.portfolio import Portfolio
+from equity_strategy.portfolio.portfolio import CASH, Portfolio
+from equity_strategy.portfolio.regression import ols
 from equity_strategy.selection.stock_picker import StockPicker
 
 logger = logging.getLogger(__name__)
 
 MARKET = "mkt"
+# extra columns of the PnL histories, after the tickers
+FEES_COLUMN = "Fees"
+TOTAL_COLUMN = "Total"
 # Start shifts (in trading days, roughly one quarter apart) of the multi-start robustness check
 MULTI_START_OFFSETS = (0, 65, 130, 195, 261)
 PROGRESS_LOG_INTERVAL = 50
@@ -46,6 +49,13 @@ def _as_list(values: str | Sequence[str] | None) -> list[str]:
 
 def _single_value(grid: Sequence | None):
     return grid[0] if grid is not None and len(grid) == 1 else None
+
+
+def _indexed_by_date(frame: pd.DataFrame) -> pd.DataFrame:
+    """``frame`` indexed by calendar date (Excel cannot store time-zone-aware time stamps)."""
+    frame = frame.copy()
+    frame.index = pd.Index(pd.DatetimeIndex(frame.index).date, name="Date")
+    return frame
 
 
 def _drop_last_rows(frame: pd.DataFrame, n_rows: int) -> pd.DataFrame:
@@ -100,11 +110,13 @@ class PortfolioBacktest:
                  results_date: DateLike = None,
                  overwrite_results: bool = False,
                  save_positions: bool = False,
-                 figure_format: str | None = None):
+                 figure_format: str | None = None,
+                 currencies: pd.Series | None = None):
         """
         :param prices, returns, volatility, market_cap: daily (date x ticker) data; ``returns``,
             ``volatility`` and ``market_cap`` must share the same index
         :param benchmark_index: market index level, used as the ``mkt`` reference portfolio
+        :param currencies: currency each ticker is quoted in, shown with the trades
         :param n_stocks, window_lengths, rebalance_intervals, algorithms: a value or a grid of values to sweep
         :param lag: days between the last observation used and the rebalancing date
         :param benchmark_fraction: see :class:`StockPicker`
@@ -115,6 +127,7 @@ class PortfolioBacktest:
         self.returns = returns
         self.volatility = volatility
         self.market_cap = market_cap
+        self.currencies = currencies if currencies is not None else pd.Series(dtype=object)
         if isinstance(benchmark_index, pd.DataFrame):
             benchmark_index = benchmark_index.iloc[:, 0]
         self.benchmark_index = benchmark_index
@@ -325,8 +338,8 @@ class PortfolioBacktest:
                 self._store_results()
                 self.print_results(to_file=self.parametric_sweep)
                 if not self.parametric_sweep:
-                    for path in self.save_allocation_history():
-                        logger.info("Allocation history saved to %s.", path)
+                    for path in self.save_reports():
+                        logger.info("Allocation, weights and PnL histories saved to %s.", path)
 
             if self.parametric_sweep:
                 results_io.save_results(self.results, self.results_pickle_path)
@@ -360,9 +373,7 @@ class PortfolioBacktest:
             for method in self.portfolios:
                 if method == MARKET:
                     continue
-                y = np.asarray(pooled[method].values, dtype=float).reshape(-1, 1)
-                x = np.asarray(pooled[MARKET].values, dtype=float).reshape(-1, 1)
-                fit = sm.OLS(y, sm.add_constant(x, prepend=True)).fit()
+                fit = ols(pooled[method].values, pooled[MARKET].values)
                 alpha, beta = fit.params
                 line = (f"{n_stocks}\t{window_length}\t{rebalance_interval}\t{algorithm:<7}\t{method:<7}\t"
                         f"alpha: {config.WEEKS_IN_YEAR * alpha:.2%}, pval: {fit.pvalues[0]:.3f}, beta: {beta:.2f}")
@@ -387,18 +398,64 @@ class PortfolioBacktest:
         weights_by_date = self._weight_history[method]
         history = pd.DataFrame(list(weights_by_date.values()), index=list(weights_by_date.keys()))
         history = history.reindex(columns=sorted(history.columns)).fillna(0.0)
-        history.index = pd.Index(pd.DatetimeIndex(history.index).date, name="Date")
-        return history
+        return _indexed_by_date(history)
 
-    def save_allocation_history(self) -> list[Path]:
-        """Write the allocation history of each weighting method of the last run to an Excel file
-        in the results directory; the first column is the rebalancing date, the others are tickers.
+    def weights_history(self, method: str) -> pd.DataFrame:
+        """Weight of each stock, and of cash (last column), at the end of each date of the last run."""
+        weights = self.portfolios[method].weights_history
+        columns = [ticker for ticker in weights.columns if ticker != CASH] + [CASH]
+        return _indexed_by_date(weights.reindex(columns=columns, fill_value=0.0))
+
+    def pnl_history(self, method: str) -> pd.DataFrame:
+        """Cross-sectional PnL of the last run: profit or loss of each stock on each date, in currency.
+
+        Two last columns: ``Fees`` (trading costs, negative) and ``Total``, the change of the portfolio value.
+        """
+        portfolio = self.portfolios[method]
+        pnl = portfolio.pnl_history
+        pnl[FEES_COLUMN] = -portfolio.fees_history
+        pnl[TOTAL_COLUMN] = pnl.sum(axis=1)
+        return _indexed_by_date(pnl)
+
+    @property
+    def last_rebalancing_date(self) -> pd.Timestamp | None:
+        """Last rebalancing date of the last run (``None`` before any run)."""
+        dates = [date for history in self._weight_history.values() for date in history]
+        return max(dates) if dates else None
+
+    def last_rebalancing_trades(self, method: str) -> pd.DataFrame:
+        """Trades of ``method`` at the last rebalancing date, in execution order (sales first).
+
+        ``Currency`` is the currency of the price, value and fees (empty if unknown). The result is
+        empty if the portfolio already matched its targets, or no stock had a price that day.
+        """
+        trades = self.portfolios[method].trades_history
+        trades = trades[trades["Date"] == self.last_rebalancing_date].drop(columns="Date").reset_index(drop=True)
+        trades.insert(trades.columns.get_loc("Price"), "Currency",
+                      trades["Ticker"].map(self.currencies).fillna("").astype(str))
+        return trades
+
+    def report_path(self, method: str) -> Path:
+        return self._results_path(f"_{self.n_stocks}_{self.algorithm}_{method}_{self.window_length}_"
+                                  f"{self.rebalance_interval}_report.xlsx")
+
+    def save_reports(self) -> list[Path]:
+        """Write, per weighting method of the last run, an Excel workbook with one sheet per history
+        (first column the date, then one column per ticker):
+
+        - ``Allocation``: target weights at each rebalancing date;
+        - ``Weights``: weights at the end of each trading date, cash included;
+        - ``PnL`` and ``Cumulative PnL``: profit or loss of each stock, fees and total, in currency.
         """
         paths = []
         for method in self._weight_history:
-            path = self._results_path(f"_{self.n_stocks}_{self.algorithm}_{method}_{self.window_length}_"
-                                      f"{self.rebalance_interval}_allocation.xlsx")
-            self.allocation_history(method).to_excel(path)
+            pnl = self.pnl_history(method)
+            path = self.report_path(method)
+            with pd.ExcelWriter(path) as writer:
+                self.allocation_history(method).to_excel(writer, sheet_name="Allocation")
+                self.weights_history(method).to_excel(writer, sheet_name="Weights")
+                pnl.to_excel(writer, sheet_name="PnL")
+                pnl.cumsum().to_excel(writer, sheet_name="Cumulative PnL")
             paths.append(path)
         return paths
 

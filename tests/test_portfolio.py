@@ -56,6 +56,36 @@ def test_update_value_and_history():
     assert portfolio.holdings_history.loc[date, "A"] == 5
 
 
+def test_pnl_per_stock_and_fees_add_up_to_the_value_change():
+    portfolio = Portfolio(endowment=1_000)
+    dates = pd.date_range("2021-01-04", periods=4)
+    portfolio.record(dates[0])
+    days = [({"A": 100.0, "B": 50.0}, {"A": 5}),          # buy 5 A (fee 1)
+            ({"A": 110.0, "B": 50.0}, {"A": 2, "B": 4}),  # A gains 50; sell 3 A, buy 4 B (fees 2)
+            ({"A": 120.0, "B": 45.0}, None)]              # A gains 20, B loses 20
+    for date, (prices, target) in zip(dates[1:], days, strict=True):
+        portfolio.update_value(prices)
+        if target is not None:
+            portfolio.rebalance(_target(target), prices, fee_fixed=1.0, fee_proportional=0.0)
+        portfolio.record(date)
+
+    pnl = portfolio.pnl_history
+    assert pnl.loc[dates[2]].to_dict() == {"A": 50.0, "B": 0.0}
+    assert pnl.loc[dates[3]].to_dict() == {"A": 20.0, "B": -20.0}
+    assert portfolio.fees_history.tolist() == [0.0, 1.0, 2.0, 0.0]
+    value_change = portfolio.value_history.diff().iloc[1:]
+    np.testing.assert_allclose((pnl.sum(axis=1) - portfolio.fees_history).iloc[1:], value_change)
+
+    weights = portfolio.weights_history.loc[dates[3]]
+    assert weights.to_dict() == pytest.approx({"A": 240 / 1_047, "B": 180 / 1_047, CASH: 627 / 1_047})
+    assert portfolio.holdings_history.empty  # share counts only with save_positions
+
+    trades = portfolio.trades_history
+    assert trades[["Date", "Ticker", "Operation", "Quantity", "Price"]].values.tolist() == [
+        [dates[1], "A", "buy", 5, 100.0], [dates[2], "A", "sell", 3, 110.0], [dates[2], "B", "buy", 4, 50.0]]
+    assert trades["Value"].tolist() == [500.0, 330.0, 200.0] and trades["Fees"].tolist() == [1.0, 1.0, 1.0]
+
+
 def _selection():
     return pd.DataFrame({"Metric": [0.5, 0.3], "Pos": [1, 1], "Price": [10.0, 20.0]}, index=["A", "B"])
 

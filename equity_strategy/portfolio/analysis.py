@@ -5,10 +5,10 @@ from typing import NamedTuple
 
 import numpy as np
 import pandas as pd
-import statsmodels.api as sm
 
 from equity_strategy.config import TRADING_DAYS_IN_YEAR
 from equity_strategy.data.yahoo_tools import reindex_by_date
+from equity_strategy.portfolio.regression import newey_west_lags, ols
 
 RiskFreeReturn = float | pd.Series
 
@@ -97,9 +97,7 @@ def compute_alpha_beta(value_history: pd.Series, benchmark_returns: pd.Series,
     if isinstance(risk_free_return, pd.Series):
         risk_free_return = risk_free_return.loc[excess_returns.index]
 
-    y = np.asarray(excess_returns.values, dtype=float).reshape(-1, 1)
-    x = np.asarray(benchmark_window.subtract(risk_free_return, axis=0).values, dtype=float).reshape(-1, 1)
-    fit = sm.OLS(y, sm.add_constant(x, prepend=True)).fit()
+    fit = ols(excess_returns.values, benchmark_window.subtract(risk_free_return, axis=0).values)
     return AlphaBeta(alpha=TRADING_DAYS_IN_YEAR * fit.params[0], beta=fit.params[1], alpha_pvalue=fit.pvalues[0])
 
 
@@ -133,11 +131,8 @@ def compute_ff_factors(value_history: pd.Series, n_factors: int,
     excess_returns = compute_exc_ret(value_history, risk_free_return)
     factors = reindex_by_date(factors, excess_returns.index).loc[excess_returns.index]
 
-    y = np.asarray(excess_returns.values, dtype=float).reshape(-1, 1)
-    x = np.asarray(factors.iloc[:, :n_factors].values, dtype=float).reshape(len(y), -1)
-    x = sm.add_constant(x, prepend=True)
-    max_lag = int(4 * (x.shape[0] / 100) ** (2 / 9))  # Newey-West rule of thumb
-    fit = sm.OLS(y, x).fit(cov_type="HAC", cov_kwds={"maxlags": max_lag})
+    fit = ols(excess_returns.values, factors.iloc[:, :n_factors].values,
+              hac_max_lag=newey_west_lags(len(excess_returns)))
 
     labels = ["constant", *factors.columns]
     return {labels[i]: {"coeff": 100.0 * TRADING_DAYS_IN_YEAR * fit.params[i],

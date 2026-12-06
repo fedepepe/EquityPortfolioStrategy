@@ -52,9 +52,22 @@ def day_labels(index: pd.DatetimeIndex) -> pd.Index:
     return index.strftime(YMD_DATE_FORMAT)
 
 
+def exchange_dates(index: pd.DatetimeIndex) -> pd.DatetimeIndex:
+    """Daily bars labelled with the exchange's calendar date, at midnight UTC.
+
+    Yahoo stamps daily bars at local midnight (e.g. 00:00+02:00 in Frankfurt). Converted to UTC,
+    that falls on the previous day, and tickers from different time zones end up on separate rows.
+    """
+    local = index.tz_localize(None) if index.tz is not None else index
+    return local.normalize().tz_localize("UTC")
+
+
 @log_step("Downloading data from Yahoo Finance")
 def download_stock_data(dataset: str, date_start: datetime, date_end: datetime, interval: str) -> pd.DataFrame:
-    """OHLCV history of every constituent, with (field, ticker) MultiIndex columns."""
+    """OHLCV history of every constituent, with (field, ticker) MultiIndex columns.
+
+    Intraday bars keep their exact time stamps; daily bars are indexed by trading date (see :func:`exchange_dates`).
+    """
     frames = []
     for symbol in map(to_yahoo_symbol, get_tickers(dataset)):
         history = yf.Ticker(ticker=symbol).history(start=date_start, end=date_end,
@@ -63,6 +76,8 @@ def download_stock_data(dataset: str, date_start: datetime, date_end: datetime, 
         if history.empty:
             logger.warning("No %s data for %s.", interval, symbol)
             continue
+        if interval == "1d":
+            history.index = exchange_dates(history.index)
         history.columns = pd.MultiIndex.from_tuples((field, symbol) for field in history.columns)
         frames.append(history)
 
@@ -137,7 +152,8 @@ def adjust_stk_prices(close_by_day: IntradayPrices, close_daily: pd.DataFrame) -
 
         # older cached days are stored as float16, which ffill does not support
         intraday = close_by_day[day].astype(float)
-        intraday = intraday[~intraday.index.duplicated(keep="first")]
+        # a minute stored twice (overlapping downloads) keeps the prices of both copies
+        intraday = intraday.groupby(level=0, sort=True).first()
         last_valid_price = intraday.ffill().iloc[-1]
         reference_close = reference_rows.iloc[0].reindex(intraday.columns).astype(float)
         # tickers without a reference close or without intraday data keep their raw prices

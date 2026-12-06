@@ -13,12 +13,10 @@ dependencies = [
     "pandas>=2.0",
     "scipy>=1.9",
     "matplotlib>=3.6",
-    "statsmodels>=0.13.5",
     "yfinance>=0.2.54",
     "pandarallel>=1.6.4",
     "lxml>=4.9",
     "openpyxl>=3.0",
-    "selenium>=4.0",
 ]
 
 [project.optional-dependencies]

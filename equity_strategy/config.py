@@ -1,6 +1,6 @@
 """Project-wide paths and constants.
 
-All paths are resolved relative to the repository root, so the package works
+Data paths are resolved relative to the repository root, so the package works
 regardless of the current working directory.
 """
 import pickle
@@ -10,6 +10,8 @@ from pathlib import Path
 PROJECT_ROOT = Path(__file__).resolve().parent.parent
 PREDICTIONS_DIR = PROJECT_ROOT / "predictions"
 PARAMETERS_FILE = PROJECT_ROOT / "parameters.pkl"
+# Default destination of the ``backup`` command (one subfolder per dataset)
+BACKUP_ROOT = Path(r"E:\Yahoo Finance Data")
 
 YMD_DATE_FORMAT = "%Y-%m-%d"
 TRADING_DAYS_IN_YEAR = 252.0

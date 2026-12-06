@@ -15,6 +15,8 @@ logger = logging.getLogger(__name__)
 
 CASH = "cash"
 DEFAULT_ENDOWMENT = 1e5
+BUY, SELL = "buy", "sell"
+TRADE_COLUMNS = ["Date", "Ticker", "Operation", "Quantity", "Price", "Value", "Fees"]
 
 
 class Portfolio:
@@ -25,11 +27,17 @@ class Portfolio:
         self.position_values: dict[str, float] = {CASH: endowment}
         self.total_value = endowment
         self.traded_value = 0.0  # gross value traded since the last valuation
+        self.fees = 0.0  # trading fees paid since the last valuation
+        self.pnl: dict[str, float] = {}  # profit or loss of each position at the last valuation
         self.metrics: dict[PerfMetric, MetricResult] = empty_metrics()
 
         self._dates: list[pd.Timestamp] = []
         self._value_history: list[float] = []
         self._traded_value_history: list[float] = []
+        self._fees_history: list[float] = []
+        self._pnl_history: list[dict[str, float]] = []
+        self._trades: list[dict] = []  # every trade, dated when the portfolio state is recorded
+        self._unrecorded_trades: list[dict] = []
         self._holdings_history: list[dict[str, float]] = []
         self._position_values_history: list[dict[str, float]] = []
 
@@ -52,23 +60,58 @@ class Portfolio:
     def traded_value_history(self) -> pd.Series:
         return pd.Series(self._traded_value_history, index=pd.DatetimeIndex(self._dates), dtype=float)
 
+    def _by_ticker(self, rows: list[dict[str, float]]) -> pd.DataFrame:
+        """(date x ticker) frame of per-date dicts, tickers sorted; NaN where a ticker is absent."""
+        frame = pd.DataFrame(rows, index=pd.DatetimeIndex(self._dates[:len(rows)]), dtype=float)
+        return frame.reindex(columns=sorted(frame.columns))
+
+    @property
+    def fees_history(self) -> pd.Series:
+        """Trading fees paid on each date."""
+        return pd.Series(self._fees_history, index=pd.DatetimeIndex(self._dates[:len(self._fees_history)]),
+                         dtype=float)
+
+    @property
+    def pnl_history(self) -> pd.DataFrame:
+        """Profit or loss of each stock on each date (date x ticker), before fees; 0 when not held.
+
+        A date's PnL of a stock is the change of its position's value from the previous date, net of
+        the shares traded: the PnLs of a date minus its fees add up to the change of the portfolio value.
+        """
+        return self._by_ticker(self._pnl_history).fillna(0.0)
+
     @property
     def holdings_history(self) -> pd.DataFrame:
+        """Shares held per ticker (cash amount for ``CASH``) at the end of each date; needs ``save_positions``."""
         return pd.DataFrame(self._holdings_history, index=pd.DatetimeIndex(self._dates[:len(self._holdings_history)]))
 
     @property
     def position_values_history(self) -> pd.DataFrame:
-        return pd.DataFrame(self._position_values_history,
-                            index=pd.DatetimeIndex(self._dates[:len(self._position_values_history)]))
+        """Value of each position (and of cash) at the end of each date (date x ticker); 0 when not held."""
+        return self._by_ticker(self._position_values_history).fillna(0.0)
+
+    @property
+    def weights_history(self) -> pd.DataFrame:
+        """Weight of each stock (and of cash) in the portfolio value at the end of each date; 0 when not held."""
+        return self.position_values_history.div(self.value_history, axis=0)
+
+    @property
+    def trades_history(self) -> pd.DataFrame:
+        """Every trade in execution order: date, ticker, operation (buy/sell), shares, price, value and fees."""
+        return pd.DataFrame(self._trades, columns=TRADE_COLUMNS)
 
     def record(self, date: pd.Timestamp, save_positions: bool = False) -> None:
-        """Append the current state to the history."""
+        """Append the current state to the history; the share counts only if ``save_positions``."""
+        self._trades.extend({"Date": date, **trade} for trade in self._unrecorded_trades)
+        self._unrecorded_trades = []
         self._dates.append(date)
         self._value_history.append(self.total_value)
         self._traded_value_history.append(self.traded_value)
+        self._fees_history.append(self.fees)
+        self._pnl_history.append(dict(self.pnl))
+        self._position_values_history.append(dict(self.position_values))
         if save_positions:
             self._holdings_history.append(dict(self.holdings))
-            self._position_values_history.append(dict(self.position_values))
 
     # ----- Trading -----
 
@@ -77,6 +120,10 @@ class Portfolio:
         trade_value = quantity * price
         fees = fee_fixed + fee_proportional * abs(trade_value)
         self.traded_value += abs(trade_value)
+        self.fees += fees
+        self._unrecorded_trades.append({"Ticker": ticker, "Operation": BUY if quantity > 0 else SELL,
+                                        "Quantity": abs(quantity), "Price": price,
+                                        "Value": abs(trade_value), "Fees": fees})
 
         self.holdings[CASH] -= trade_value + fees
         self.position_values[CASH] -= trade_value + fees
@@ -112,8 +159,9 @@ class Portfolio:
             trade_if_priced(ticker, target_quantity - self.holdings.get(ticker, 0))
 
     def update_value(self, prices: dict[str, float]) -> None:
-        """Mark positions to market and start a new trading period."""
+        """Mark positions to market, recording each position's PnL, and start a new trading period."""
         total_value = 0.0
+        self.pnl = {}
         for ticker, quantity in self.holdings.items():
             if ticker == CASH:
                 total_value += quantity
@@ -121,11 +169,14 @@ class Portfolio:
                 if np.isnan(prices[ticker]):
                     logger.warning("Missing price for %s.", ticker)
                     continue
-                self.position_values[ticker] = quantity * prices[ticker]
-                total_value += self.position_values[ticker]
+                new_value = quantity * prices[ticker]
+                self.pnl[ticker] = new_value - self.position_values[ticker]
+                self.position_values[ticker] = new_value
+                total_value += new_value
 
         self.total_value = total_value
         self.traded_value = 0.0
+        self.fees = 0.0
 
     # ----- Allocation -----
 

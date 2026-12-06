@@ -5,9 +5,11 @@ import types
 from dataclasses import dataclass
 from enum import Enum
 
+import numpy as np
 import pandas as pd
 import pytest
 
+from equity_strategy import cli
 from equity_strategy.backtest import results as results_io
 from equity_strategy.backtest.backtest import MARKET, PortfolioBacktest
 from equity_strategy.definitions import Algorithms, WeightMethods
@@ -39,13 +41,17 @@ def test_single_backtest_tracks_every_portfolio(market_frames, tmp_path):
     assert backtest.portfolios[WeightMethods.EQ].value_history.iloc[1] < 1e5
 
 
+def _report(backtest, tmp_path):
+    path = tmp_path / f"_{backtest.results_date}_5_{Algorithms.LOMTM}_{WeightMethods.EQ}_30_20_report.xlsx"
+    return pd.read_excel(path, sheet_name=None)
+
+
 def test_single_backtest_saves_allocation_history_to_excel(market_frames, tmp_path):
     backtest = _backtest(market_frames, tmp_path, weight_methods=[WeightMethods.EQ])
 
     backtest.backtest()
 
-    path = tmp_path / f"_{backtest.results_date}_5_{Algorithms.LOMTM}_{WeightMethods.EQ}_30_20_allocation.xlsx"
-    saved = pd.read_excel(path)
+    saved = _report(backtest, tmp_path)["Allocation"]
     rebalance_dates = backtest.dates[1::20]
     assert saved.columns[0] == "Date"
     assert list(saved["Date"].dt.date) == list(rebalance_dates.date)
@@ -54,6 +60,65 @@ def test_single_backtest_saves_allocation_history_to_excel(market_frames, tmp_pa
     # equal weights: every row holds n_stocks tickers at 1/5 each, the rest at 0
     assert ((weights == 0.2).sum(axis=1) == 5).all()
     assert weights.sum(axis=1).round(10).eq(1.0).all()
+
+
+def test_single_backtest_saves_daily_weights_and_cross_sectional_pnl(market_frames, tmp_path):
+    backtest = _backtest(market_frames, tmp_path, weight_methods=[WeightMethods.EQ])
+
+    backtest.backtest()
+
+    sheets = _report(backtest, tmp_path)
+    assert list(sheets) == ["Allocation", "Weights", "PnL", "Cumulative PnL"]
+    values = backtest.portfolios[WeightMethods.EQ].value_history
+    for name in ("Weights", "PnL", "Cumulative PnL"):
+        assert list(sheets[name]["Date"].dt.date) == list(backtest.dates.date)
+    tickers = set(market_frames["prices"].columns)
+
+    weights = sheets["Weights"].set_index("Date")
+    assert weights.columns[-1] == "cash" and set(weights.columns[:-1]) <= tickers
+    np.testing.assert_allclose(weights.sum(axis=1), 1.0)
+    assert ((weights.drop(columns="cash") > 0).sum(axis=1).iloc[1:] == 5).all()  # 5 stocks held every day
+
+    pnl = sheets["PnL"].set_index("Date")
+    assert list(pnl.columns[-2:]) == ["Fees", "Total"] and set(pnl.columns[:-2]) <= tickers
+    np.testing.assert_allclose(pnl["Total"].iloc[1:], values.diff().iloc[1:], atol=1e-6)
+    np.testing.assert_allclose(pnl.drop(columns="Total").sum(axis=1), pnl["Total"], atol=1e-6)
+    assert (pnl["Fees"] <= 0).all() and (pnl["Fees"] < 0).sum() >= len(backtest.dates[1::20])
+
+    cumulative = sheets["Cumulative PnL"].set_index("Date")
+    np.testing.assert_allclose(cumulative, pnl.cumsum(), atol=1e-6)
+    assert cumulative["Total"].iloc[-1] == pytest.approx(values.iloc[-1] - 1e5)
+
+
+def test_trades_of_the_last_rebalancing_lead_to_its_target_stocks(market_frames, tmp_path, capsys):
+    tickers = market_frames["prices"].columns
+    currencies = pd.Series(["EUR" if i % 2 else "GBp" for i in range(len(tickers))], index=tickers)
+    backtest = _backtest(market_frames, tmp_path, weight_methods=[WeightMethods.EQ],
+                         currencies=currencies.iloc[1:])  # the first ticker's currency is unknown
+
+    backtest.backtest()
+
+    portfolio = backtest.portfolios[WeightMethods.EQ]
+    last_date = backtest.dates[1::20][-1]
+    assert backtest.last_rebalancing_date == last_date
+    trades = backtest.last_rebalancing_trades(WeightMethods.EQ)
+    assert not trades.empty and set(trades["Operation"]) <= {"buy", "sell"}
+    assert list(trades.columns) == ["Ticker", "Operation", "Quantity", "Currency", "Price", "Value", "Fees"]
+    expected = [currencies[t] if t != tickers[0] else "" for t in trades["Ticker"]]
+    assert trades["Currency"].tolist() == expected
+    np.testing.assert_allclose(trades["Value"], trades["Quantity"] * trades["Price"])
+    np.testing.assert_allclose(trades["Price"], backtest.prices.loc[last_date, trades["Ticker"]])
+    # replaying all trades up to that date gives the holdings: the stocks targeted at the last rebalancing
+    history = portfolio.trades_history
+    signed = history["Quantity"].where(history["Operation"] == "buy", -history["Quantity"])
+    held = signed.groupby(history["Ticker"]).sum()
+    targeted = backtest.allocation_history(WeightMethods.EQ).iloc[-1]
+    assert set(held[held > 0].index) == set(targeted[targeted > 0].index)
+
+    cli._print_last_trades(backtest)
+    printed = capsys.readouterr().out
+    assert f"Trades at the last rebalancing ({last_date:%Y-%m-%d}), {WeightMethods.EQ}:" in printed
+    assert all(ticker in printed for ticker in trades["Ticker"])
 
 
 def test_allocate_returns_one_target_per_weight_method(market_frames, tmp_path):
