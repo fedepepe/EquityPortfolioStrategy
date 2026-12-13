@@ -9,7 +9,7 @@ from equity_strategy.definitions import WeightMethods
 from equity_strategy.portfolio import analysis
 from equity_strategy.portfolio.analysis import RiskFreeReturn
 from equity_strategy.portfolio.metrics import MetricResult, PerfMetric, empty_metrics
-from equity_strategy.portfolio.optimization import get_opt_weights
+from equity_strategy.portfolio.optimization import get_erc_weights, get_opt_weights
 
 logger = logging.getLogger(__name__)
 
@@ -194,12 +194,12 @@ class Portfolio:
 
         :param selection: stock-picker output with ``Metric``, ``Pos`` and ``Price`` columns
         :param market_cap: current market capitalizations (``mktcap`` method)
-        :param returns, volatility: history of the selected stocks (``riskpar``, ``lotp``, ``ilotp`` methods)
+        :param returns, volatility: history of the selected stocks (``invvol``, ``erc``, ``lotp``, ``ilotp`` methods)
         """
         allocation = selection.copy()
         if method == WeightMethods.MKTCAP:
             allocation["MktCap"] = market_cap.reindex(allocation.index).fillna(0)
-        elif method == WeightMethods.RISK_PARITY:
+        elif method in (WeightMethods.INV_VOL, WeightMethods.ERC):
             allocation["Volat"] = np.sqrt((volatility[allocation.index] ** 2).sum(skipna=False))
 
         # discard stocks without a price (or without the data the weighting method needs)
@@ -228,9 +228,11 @@ class Portfolio:
             return allocation["Pos"] / len(allocation)
         if method == WeightMethods.METRIC:
             return allocation["Metric"]
-        if method == WeightMethods.RISK_PARITY:
+        if method == WeightMethods.INV_VOL:
             inverse_volatility = 1.0 / allocation["Volat"]
             return allocation["Pos"] * inverse_volatility / inverse_volatility.sum()
+        if method == WeightMethods.ERC:
+            return get_erc_weights(allocation["Volat"], returns, allocation["Pos"])
         if method == WeightMethods.MKTCAP:
             return allocation["Pos"] * allocation["MktCap"] / allocation["MktCap"].sum()
         if method in (WeightMethods.LOTP, WeightMethods.ILOTP):

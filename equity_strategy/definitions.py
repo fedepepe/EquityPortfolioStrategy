@@ -25,7 +25,8 @@ class WeightMethods(Enum, metaclass=_ValueEnumMeta):
     METRIC = "metric"  # weights equal to the selection score
     EQ = "equal"
     MKTCAP = "mktcap"
-    RISK_PARITY = "riskpar"
+    INV_VOL = "invvol"  # inverse volatility
+    ERC = "erc"  # equal risk contribution, with correlations
     LOTP = "lotp"  # long-only mean-variance optimized portfolio
     ILOTP = "ilotp"  # LOTP estimated on volatility-scaled returns
 

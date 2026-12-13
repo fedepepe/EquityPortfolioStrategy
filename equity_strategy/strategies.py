@@ -16,10 +16,10 @@ class Strategy(NamedTuple):
 
 
 TOP_STRATEGIES = [
-    Strategy(dataset=StockUniverses.SP500, algorithm=Algorithms.SEV,
-             weight_methods=WeightMethods.RISK_PARITY, n_stocks=10, window_length=90),
+    Strategy(dataset=StockUniverses.SP500, algorithm=Algorithms.LOLIN,
+             weight_methods=WeightMethods.INV_VOL, n_stocks=5, window_length=80),
     Strategy(dataset=StockUniverses.STOXXE600, algorithm=Algorithms.RMLIN,
-             weight_methods=WeightMethods.RISK_PARITY, n_stocks=10, window_length=60),
+             weight_methods=WeightMethods.INV_VOL, n_stocks=10, window_length=60),
 ]
 
 SWEEP_WINDOW_LENGTHS = np.arange(20, 95, 10)

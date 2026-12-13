@@ -90,7 +90,8 @@ def _selection():
     return pd.DataFrame({"Metric": [0.5, 0.3], "Pos": [1, 1], "Price": [10.0, 20.0]}, index=["A", "B"])
 
 
-@pytest.mark.parametrize("method", [WeightMethods.EQ, WeightMethods.MKTCAP, WeightMethods.RISK_PARITY])
+@pytest.mark.parametrize("method", [WeightMethods.EQ, WeightMethods.MKTCAP, WeightMethods.INV_VOL,
+                                    WeightMethods.ERC])
 def test_compute_weights_are_fully_invested(method):
     volatility = pd.DataFrame({"A": [0.01, 0.01], "B": [0.02, 0.02]})
     allocation = Portfolio(endowment=1_000).compute_weights(
@@ -101,11 +102,55 @@ def test_compute_weights_are_fully_invested(method):
     np.testing.assert_allclose(allocation["Quantity"], 1_000 * allocation["Weight"] / allocation["Price"])
 
 
-def test_risk_parity_weights_are_inversely_proportional_to_volatility():
+def test_inverse_volatility_weights_are_inversely_proportional_to_volatility():
     volatility = pd.DataFrame({"A": [0.01], "B": [0.02]})
-    allocation = Portfolio().compute_weights(_selection(), WeightMethods.RISK_PARITY, None, 1.0,
+    allocation = Portfolio().compute_weights(_selection(), WeightMethods.INV_VOL, None, 1.0,
                                              returns=volatility, volatility=volatility)
     assert allocation.loc["A", "Weight"] == pytest.approx(2 * allocation.loc["B", "Weight"])
+
+
+@pytest.mark.parametrize("positions", [[1, 1, 1, 1], [1, -1, 1, 1]])
+def test_erc_weights_equalize_risk_contributions(positions):
+    rng = np.random.default_rng(0)
+    tickers = ["A", "B", "C", "D"]
+    returns = pd.DataFrame(rng.multivariate_normal(np.zeros(4), [[1, .6, .3, 0], [.6, 1, .2, .1],
+                                                               [.3, .2, 1, .4], [0, .1, .4, 1]], 500),
+                           columns=tickers)
+    volatility = pd.Series([0.01, 0.02, 0.015, 0.03], index=tickers)
+    selection = pd.DataFrame({"Metric": 1.0, "Pos": positions, "Price": 10.0}, index=tickers)
+
+    weights = Portfolio().compute_weights(selection, WeightMethods.ERC, None, 1.0, returns=returns,
+                                          volatility=pd.DataFrame([volatility]))["Weight"]
+
+    assert abs(weights).sum() == pytest.approx(1.0)
+    assert (np.sign(weights) == positions).all()
+    cov_matrix = np.outer(volatility, volatility) * returns.corr().values
+    contributions = weights * (cov_matrix @ weights)
+    np.testing.assert_allclose(contributions / contributions.sum(), 0.25, atol=1e-6)
+
+
+def test_erc_weights_of_uncorrelated_stocks_are_inverse_volatility():
+    rng = np.random.default_rng(1)
+    returns = pd.DataFrame(rng.standard_normal((20_000, 3)), columns=["A", "B", "C"])
+    volatility = pd.DataFrame({"A": [0.01], "B": [0.02], "C": [0.04]})
+
+    erc = Portfolio().compute_weights(_selection3(), WeightMethods.ERC, None, 1.0, returns=returns,
+                                      volatility=volatility)["Weight"]
+    inverse_volatility = Portfolio().compute_weights(_selection3(), WeightMethods.INV_VOL, None, 1.0,
+                                                     returns=returns, volatility=volatility)["Weight"]
+
+    np.testing.assert_allclose(erc, inverse_volatility, atol=0.01)  # sample correlations are close to zero
+
+
+def test_erc_weights_of_an_empty_selection_are_empty():
+    selection = _selection3().iloc[:0]
+    allocation = Portfolio().compute_weights(selection, WeightMethods.ERC, None, 1.0,
+                                             returns=pd.DataFrame(), volatility=pd.DataFrame())
+    assert allocation.empty
+
+
+def _selection3():
+    return pd.DataFrame({"Metric": 1.0, "Pos": 1, "Price": 10.0}, index=["A", "B", "C"])
 
 
 def test_compute_weights_rejects_unknown_method():
