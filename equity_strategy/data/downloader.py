@@ -46,6 +46,7 @@ DEFAULT_INTRADAY_LOOKBACK_DAYS = 59
 # Days with a smaller fraction of valid intraday prices are discarded
 MIN_VALID_INTRADAY_FRACTION = 0.4
 STOCK_INFO_DOWNLOAD_ATTEMPTS = 5
+STOCK_INFO_RETRY_SECONDS = 10
 # yfinance returns an empty table instead of raising when a download fails: benchmark data covering
 # fewer of the trading days than this fraction is treated as a failed download, retried and never cached
 MIN_BENCHMARK_COVERAGE = 0.9
@@ -241,11 +242,30 @@ class YahooDataDownloader:
                                "unchanged. Try again later.")
 
         prices_daily.index = pd.to_datetime(prices_daily.index.to_series(), utc=True)
-        prices_daily = prices_daily.sort_index().ffill(limit=3)
+        prices_daily = self._keep_stored_daily_prices(prices_daily.sort_index()).ffill(limit=3)
         _save_pickle(prices_daily, self.prices_daily_file)
 
         close_adjusted = yahoo_tools.adjust_stk_prices(close_by_day, prices_daily["Close"])
         _save_pickle(close_adjusted, self.close_intraday_file)
+
+    def _keep_stored_daily_prices(self, prices_daily: pd.DataFrame) -> pd.DataFrame:
+        """Add the stored daily prices of current constituents missing from a new download.
+
+        The daily prices are re-downloaded in full each time, so a ticker whose download failed
+        would otherwise lose its whole history until the next download.
+        """
+        if not self.prices_daily_file.is_file():
+            return prices_daily
+        stored = pd.read_pickle(self.prices_daily_file)
+        constituents = {to_yahoo_symbol(symbol) for symbol in get_tickers(self.dataset)}
+        downloaded = set(prices_daily.columns.get_level_values(1))
+        kept = [ticker for ticker in stored.columns.get_level_values(1).unique()
+                if ticker in constituents and ticker not in downloaded]
+        if not kept:
+            return prices_daily
+        logger.warning("No new daily prices for %s; their stored daily prices were kept.", ", ".join(kept))
+        stored = stored.loc[:, stored.columns.get_level_values(1).isin(kept)]
+        return pd.concat([prices_daily, stored.reindex(prices_daily.index)], axis=1)
 
     def download_stock_info(self, tickers: Sequence[str]) -> None:
         """Download a ``yf.Ticker.info`` snapshot for each ticker and merge it into the history."""
@@ -259,6 +279,7 @@ class YahooDataDownloader:
                     break
                 except Exception as error:  # yfinance raises a variety of network/parsing errors
                     logger.warning("Stock info download for %s failed: %s", ticker, error)
+                    time.sleep(STOCK_INFO_RETRY_SECONDS)  # e.g. while the network comes back after sleep
         if not rows:
             logger.warning("No stock information was downloaded; the stock info history was kept unchanged.")
             return

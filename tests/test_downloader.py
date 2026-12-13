@@ -166,7 +166,28 @@ def test_empty_daily_download_keeps_the_stored_files(tmp_path, monkeypatch):
     assert loader.prices_daily_file.read_bytes() == loader.close_intraday_file.read_bytes() == b"stored data"
 
 
-def test_failed_stock_info_download_saves_no_snapshot(tmp_path, monkeypatch, caplog):
+def test_daily_prices_of_tickers_that_fail_to_download_are_kept_from_the_stored_file(tmp_path, monkeypatch, caplog):
+    loader = YahooDataDownloader("STOXXE600", data_dir=tmp_path)
+    days = pd.DatetimeIndex(["2026-11-26", "2026-11-27"], tz="UTC")
+    stored = pd.DataFrame(1.0, index=days[:1], columns=pd.MultiIndex.from_product(
+        [["Close"], ["A.DE", "B.DE", "OLD.DE"]]))
+    stored.to_pickle(loader.prices_daily_file)
+    new = pd.DataFrame(2.0, index=days, columns=pd.MultiIndex.from_tuples([("Close", "A.DE")]))
+    close_by_day = {"2026-11-27": _close_frame(["A.DE", "B.DE"], ["2026-11-27 10:00"])["Close"]}
+    monkeypatch.setattr(downloader.yahoo_tools, "merge_stock_prices", lambda *args: close_by_day)
+    monkeypatch.setattr(downloader.yahoo_tools, "download_stock_data", lambda *args: new)
+    monkeypatch.setattr(downloader, "get_tickers", lambda dataset: ["A.DE", "B.DE"])  # OLD.DE left the index
+
+    loader.update_daily_prices()
+
+    close = pd.read_pickle(loader.prices_daily_file)["Close"]
+    assert sorted(close.columns) == ["A.DE", "B.DE"]
+    assert close["A.DE"].tolist() == [2.0, 2.0]
+    assert close["B.DE"].tolist() == [1.0, 1.0]  # the stored price, carried forward
+    assert "No new daily prices for B.DE" in caplog.text
+
+
+def test_failed_stock_info_download_saves_no_snapshot(tmp_path, monkeypatch, caplog, no_sleep):
     class Unavailable:
         def __init__(self, ticker):
             pass

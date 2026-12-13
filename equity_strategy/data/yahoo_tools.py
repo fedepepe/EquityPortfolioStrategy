@@ -31,6 +31,8 @@ MAX_CORRECTION_PASSES = 10
 MIN_VALID_FRACTION_DAILY = 0.1
 MIN_VALID_FRACTION_INTRADAY = 0.05
 
+DOWNLOAD_RETRY_SECONDS = 60  # pause before retrying the tickers that returned no data
+
 
 def log_step(message: str):
     """Decorator that logs the start and the end of a long-running step."""
@@ -68,11 +70,26 @@ def download_stock_data(dataset: str, date_start: datetime, date_end: datetime, 
 
     Intraday bars keep their exact time stamps; daily bars are indexed by trading date (see :func:`exchange_dates`).
     """
-    frames = []
-    for symbol in map(to_yahoo_symbol, get_tickers(dataset)):
+    def download(symbol: str) -> pd.DataFrame:
         history = yf.Ticker(ticker=symbol).history(start=date_start, end=date_end,
                                                    interval=interval, auto_adjust=True)
         time.sleep(0.1)  # throttle requests to Yahoo Finance
+        return history
+
+    symbols = list(map(to_yahoo_symbol, get_tickers(dataset)))
+    histories = {symbol: download(symbol) for symbol in symbols}
+
+    # a network outage (e.g. the computer waking from sleep) returns empty tables: retry those once
+    missing = [symbol for symbol, history in histories.items() if history.empty]
+    if missing:
+        logger.info("No %s data for %d tickers; retrying them in %d seconds.", interval, len(missing),
+                    DOWNLOAD_RETRY_SECONDS)
+        time.sleep(DOWNLOAD_RETRY_SECONDS)
+        histories.update({symbol: download(symbol) for symbol in missing})
+
+    frames = []
+    for symbol in symbols:
+        history = histories[symbol]
         if history.empty:
             logger.warning("No %s data for %s.", interval, symbol)
             continue
