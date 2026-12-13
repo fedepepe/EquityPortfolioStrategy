@@ -27,7 +27,8 @@ Prefixes: `lo` = long-only, `rm` = risk-managed (Sharpe ratios in place of retur
 | `metric` | Weights equal to the selection score |
 | `equal` | Equal weights |
 | `mktcap` | Market-cap weights |
-| `riskpar` | Inverse-volatility (risk parity) weights |
+| `invvol` | Inverse-volatility weights |
+| `erc` | Equal risk contribution: each selected stock contributes the same share of the portfolio variance, with correlations taken into account |
 | `lotp` / `ilotp` | Long-only mean-variance optimization on returns / on volatility-scaled returns |
 
 ## Setup
@@ -62,7 +63,7 @@ Global options: `-v` for debug logging, `--no-show` to skip plot windows.
 Example:
 
 ```bash
-python -m equity_strategy backtest --dataset SP500 --algorithm sev --weight-method riskpar equal --n-stocks 10 --window 90
+python -m equity_strategy backtest --dataset SP500 --algorithm sev --weight-method invvol equal --n-stocks 10 --window 90
 ```
 
 From Python:
@@ -71,7 +72,7 @@ From Python:
 from equity_strategy.pipeline import create_backtest
 
 backtest = create_backtest("SP500", n_stocks=10, window_lengths=90, rebalance_intervals=20,
-                           algorithms="sev", weight_methods=["riskpar", "equal"], date_start="2022-06-30")
+                           algorithms="sev", weight_methods=["invvol", "equal"], date_start="2022-06-30")
 backtest.backtest()
 backtest.plot_cum_wealth()
 ```

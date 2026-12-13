@@ -15,7 +15,7 @@ from equity_strategy.backtest.backtest import MARKET, PortfolioBacktest
 from equity_strategy.definitions import Algorithms, WeightMethods
 from equity_strategy.portfolio.metrics import MetricResult, PerfMetric
 
-WEIGHT_METHODS = [WeightMethods.EQ, WeightMethods.RISK_PARITY, WeightMethods.METRIC]
+WEIGHT_METHODS = [WeightMethods.EQ, WeightMethods.INV_VOL, WeightMethods.METRIC]
 
 
 def _backtest(frames, tmp_path, **options):

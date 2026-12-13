@@ -1,5 +1,7 @@
 """High-level workflows: download data, build backtests from the cache, compute allocations."""
+import contextlib
 import logging
+import sys
 from collections.abc import Iterable
 from pathlib import Path
 
@@ -15,16 +17,41 @@ logger = logging.getLogger(__name__)
 
 DEFAULT_ENDOWMENT = 1e5
 
+# SetThreadExecutionState flags (Windows): keep the system out of sleep until the request is reset
+ES_CONTINUOUS = 0x80000000
+ES_SYSTEM_REQUIRED = 0x00000001
+
+
+@contextlib.contextmanager
+def keep_awake():
+    """Ask Windows not to sleep while the block runs (no effect on other systems).
+
+    The request belongs to this thread and ends with the block, or with the process if it crashes;
+    no power setting is changed and the display can still turn off.
+    """
+    if sys.platform != "win32":
+        yield
+        return
+    import ctypes
+    kernel32 = ctypes.windll.kernel32
+    kernel32.SetThreadExecutionState(ES_CONTINUOUS | ES_SYSTEM_REQUIRED)
+    try:
+        yield
+    finally:
+        kernel32.SetThreadExecutionState(ES_CONTINUOUS)
+
 
 def download_latest_data(datasets: Iterable[str]) -> None:
-    for dataset in datasets:
-        YahooDataDownloader(dataset).download_latest_data()
+    with keep_awake():
+        for dataset in datasets:
+            YahooDataDownloader(dataset).download_latest_data()
 
 
 def download_stock_info(datasets: Iterable[str]) -> None:
-    for dataset in datasets:
-        tickers = [to_yahoo_symbol(symbol) for symbol in get_tickers(dataset)]
-        YahooDataDownloader(dataset).download_stock_info(tickers)
+    with keep_awake():
+        for dataset in datasets:
+            tickers = [to_yahoo_symbol(symbol) for symbol in get_tickers(dataset)]
+            YahooDataDownloader(dataset).download_stock_info(tickers)
 
 
 def create_backtest(dataset: str, **backtest_options) -> PortfolioBacktest:

@@ -1,4 +1,4 @@
-"""Mean-variance portfolio optimization."""
+"""Portfolio optimization: mean-variance and equal risk contribution."""
 import logging
 import math
 import warnings
@@ -12,6 +12,7 @@ logger = logging.getLogger(__name__)
 MAX_ABS_WEIGHT = 0.5  # maximum single-stock weight, to promote diversification
 MAX_OPTIMIZATION_ATTEMPTS = 10
 INITIAL_MAX_ITERATIONS = 100
+ERC_TOLERANCE = 1e-6  # largest accepted deviation of a risk contribution from 1/n
 
 
 def portfolio_volatility(weights: np.ndarray, cov_matrix: np.ndarray) -> float:
@@ -111,3 +112,43 @@ def get_opt_weights(returns: pd.DataFrame,
     except (ValueError, ArithmeticError, np.linalg.LinAlgError) as error:
         logger.warning("Mean-variance optimization failed (%s); using the equally-weighted portfolio.", error)
     return equal_weights
+
+
+def erc_objective(y: np.ndarray, cov_matrix: np.ndarray) -> tuple[float, np.ndarray]:
+    """Convex formulation of the equal-risk-contribution portfolio (Spinu, 2013), with its gradient.
+
+    ``½ yᵀΣy - (1/n) Σ ln y_i`` is strictly convex on ``y > 0``; at its unique minimizer
+    ``y_i (Σy)_i = 1/n`` for every stock, so ``y / Σ y_i`` gives equal risk contributions.
+    """
+    marginal = cov_matrix.dot(y)
+    return 0.5 * y.dot(marginal) - np.log(y).mean(), marginal - 1.0 / (len(y) * y)
+
+
+def get_erc_weights(volatility: pd.Series, returns: pd.DataFrame, positions: pd.Series) -> pd.Series:
+    """Equal-risk-contribution weights, with gross exposure 1, of the stocks in ``volatility``.
+
+    The covariance matrix combines ``volatility`` with the correlations of ``returns``, so with
+    uncorrelated stocks the weights are the inverse-volatility ones. Short positions
+    (``positions`` -1) enter through the sign-adjusted covariance matrix ``SΣS``.
+    """
+    tickers = volatility.index
+    if tickers.empty:
+        return pd.Series(dtype=float)
+    sides = np.sign(positions[tickers].values)
+    scaled_volatility = sides * (volatility / volatility.mean()).values
+    correlation = returns[tickers].dropna(axis=0).corr().fillna(0.0).values
+    np.fill_diagonal(correlation, 1.0)
+    cov_matrix = np.outer(scaled_volatility, scaled_volatility) * correlation
+
+    inverse_volatility = 1.0 / abs(scaled_volatility)
+    result = opt.minimize(erc_objective, inverse_volatility, args=(cov_matrix,), jac=True, method="L-BFGS-B",
+                          bounds=[(1e-10, None)] * len(tickers), options={"ftol": 1e-15, "gtol": 1e-10})
+    # judge convergence by the ERC condition itself: at the optimum the line search may stop
+    # early at machine precision and SciPy then reports a failure
+    contributions = result.x * cov_matrix.dot(result.x)
+    if np.abs(contributions / contributions.sum() - 1.0 / len(tickers)).max() < ERC_TOLERANCE:
+        weights = result.x
+    else:
+        logger.warning("ERC optimization did not converge (%s); using inverse-volatility weights.", result.message)
+        weights = inverse_volatility
+    return pd.Series(sides * weights / weights.sum(), index=tickers)

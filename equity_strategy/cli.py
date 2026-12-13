@@ -118,7 +118,7 @@ def build_parser() -> argparse.ArgumentParser:
     backtest = commands.add_parser("backtest", help="backtest a single strategy and print its latest allocation")
     backtest.add_argument("--dataset", choices=DATASETS, default=StockUniverses.SP500)
     backtest.add_argument("--algorithm", choices=ALGORITHMS, default=Algorithms.LOLIN)
-    backtest.add_argument("--weight-method", nargs="+", choices=ALL_WEIGHT_METHODS, default=["riskpar"])
+    backtest.add_argument("--weight-method", nargs="+", choices=ALL_WEIGHT_METHODS, default=["invvol"])
     backtest.add_argument("--n-stocks", type=int, default=5)
     backtest.add_argument("--window", type=int, default=80, help="observation window length (trading days)")
     backtest.add_argument("--rebalance", type=int, default=10, help="rebalancing interval (trading days)")

@@ -114,6 +114,30 @@ def test_download_stock_data_puts_every_time_zone_on_one_row_per_trading_day(mon
     assert daily.loc["2026-07-10", ("Close", "SAP.DE")].item() == 104.0
 
 
+def test_download_stock_data_retries_tickers_without_data_once(monkeypatch, caplog):
+    history = _daily_history("Europe/Berlin", [100.0, 101])
+    answers = {"SAP.DE": [pd.DataFrame(), history], "DEAD.DE": [pd.DataFrame(), pd.DataFrame()],
+               "ALV.DE": [history]}
+    calls = []
+
+    def fake_history(ticker):
+        calls.append(ticker)
+        return answers[ticker].pop(0).copy()
+
+    sleeps = []
+    monkeypatch.setattr(yahoo_tools, "get_tickers", lambda dataset: list(answers))
+    monkeypatch.setattr(yahoo_tools.yf, "Ticker", lambda ticker: type(
+        "Ticker", (), {"history": lambda self, **kwargs: fake_history(ticker)})())
+    monkeypatch.setattr(yahoo_tools.time, "sleep", sleeps.append)
+
+    daily = yahoo_tools.download_stock_data("STOXXE600", None, None, "1d")
+
+    assert list(daily["Close"].columns) == ["SAP.DE", "ALV.DE"]  # original order
+    assert calls == ["SAP.DE", "DEAD.DE", "ALV.DE", "SAP.DE", "DEAD.DE"]
+    assert yahoo_tools.DOWNLOAD_RETRY_SECONDS in sleeps
+    assert "No 1d data for DEAD.DE" in caplog.text and "No 1d data for SAP.DE" not in caplog.text
+
+
 def test_adjust_stk_prices_finds_the_daily_close_of_a_summer_friday():
     # intraday bars of Friday 2026-07-10 in Frankfurt (CEST), stored in UTC
     index = pd.date_range("2026-07-10 07:00", periods=3, freq="min", tz="UTC")
