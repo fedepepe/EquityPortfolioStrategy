@@ -13,7 +13,7 @@ from equity_strategy.portfolio.metrics import PerfMetric
 
 DATASETS = [universe.value for universe in StockUniverses]
 ALGORITHMS = [algorithm.value for algorithm in Algorithms]
-SWEEP_HEATMAP_METRICS = (PerfMetric.SHARPE, PerfMetric.IC)
+SWEEP_HEATMAP_METRICS = (PerfMetric.SHARPE, PerfMetric.INFO_RATIO)
 
 
 def _download(args: argparse.Namespace) -> None:

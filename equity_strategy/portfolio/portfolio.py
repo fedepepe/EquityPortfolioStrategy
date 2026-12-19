@@ -271,7 +271,7 @@ class Portfolio:
                 risk_free_return: RiskFreeReturn = 0,
                 min_acceptable_return: float = 0,
                 tail_level: float = 0.01) -> None:
-        """Compute all performance metrics (IC, alpha and beta only if ``market_returns`` is given)."""
+        """Compute all performance metrics (information ratio, alpha and beta only if ``market_returns`` is given)."""
         values = self.value_history
         stats = analysis.compute_returns_volat_sharpe(values, risk_free_return)
         self.metrics[PerfMetric.RETS].value = stats.returns
@@ -292,7 +292,7 @@ class Portfolio:
         self.metrics[PerfMetric.MAXDD].value = -drawdown.min()
 
         if market_returns is not None:
-            self.metrics[PerfMetric.IC].value = analysis.compute_info_ratio(values, market_returns)
+            self.metrics[PerfMetric.INFO_RATIO].value = analysis.compute_info_ratio(values, market_returns)
             alpha_beta = analysis.compute_alpha_beta(values, market_returns, risk_free_return)
             self.metrics[PerfMetric.ALPHA].value = alpha_beta.alpha
             self.metrics[PerfMetric.BETA].value = alpha_beta.beta
