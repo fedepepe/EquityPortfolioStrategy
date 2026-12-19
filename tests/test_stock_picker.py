@@ -54,6 +54,30 @@ def test_long_short_selection_assigns_positions(market_frames, algorithm):
     assert (selection["Pos"] == -1).any()
 
 
+def _high_sharpe_index_reference(picker, risk_managed):
+    """Day-by-day implementation of the high-Sharpe index, as originally written."""
+    index_values = []
+    for date, sharpe_row in picker.sharpe.iterrows():
+        n_top = round(picker.benchmark_fraction * sharpe_row.size)
+        top_sharpe = sharpe_row.sort_values(ascending=False, kind="stable").head(n_top).fillna(0)
+        caps = picker.market_cap.loc[date].reindex(top_sharpe.index).fillna(0)
+        values = top_sharpe if risk_managed else picker.returns.loc[date, top_sharpe.index]
+        index_values.append((values * caps).sum(skipna=False) / caps.sum())
+    return pd.Series(index_values, index=picker.sharpe.index, dtype=float)
+
+
+@pytest.mark.parametrize("risk_managed", [False, True])
+def test_high_sharpe_index_matches_the_day_by_day_reference(market_frames, risk_managed):
+    picker = _picker(market_frames, Algorithms.LOLIN)
+    picker.sharpe = picker.sharpe.copy()
+    picker.sharpe.iloc[3, :40] = float("nan")  # missing Sharpe ratios on one day
+    picker.market_cap = picker.market_cap.copy()
+    picker.market_cap.iloc[:, 0] = float("nan")  # a stock without market cap
+
+    pd.testing.assert_series_equal(picker._high_sharpe_index(risk_managed),
+                                   _high_sharpe_index_reference(picker, risk_managed))
+
+
 def test_unknown_algorithm_raises(market_frames):
     with pytest.raises(ValueError):
         _picker(market_frames, "unknown").pick_stocks(parallel=False)

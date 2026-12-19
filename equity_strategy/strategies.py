@@ -16,8 +16,8 @@ class Strategy(NamedTuple):
 
 
 TOP_STRATEGIES = [
-    Strategy(dataset=StockUniverses.SP500, algorithm=Algorithms.LOLIN,
-             weight_methods=WeightMethods.INV_VOL, n_stocks=5, window_length=80),
+    Strategy(dataset=StockUniverses.SP500, algorithm=Algorithms.SEV,
+             weight_methods=WeightMethods.INV_VOL, n_stocks=5, window_length=40),
     Strategy(dataset=StockUniverses.STOXXE600, algorithm=Algorithms.RMLIN,
              weight_methods=WeightMethods.INV_VOL, n_stocks=10, window_length=60),
 ]

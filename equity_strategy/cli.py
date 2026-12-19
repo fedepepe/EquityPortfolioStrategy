@@ -13,7 +13,7 @@ from equity_strategy.portfolio.metrics import PerfMetric
 
 DATASETS = [universe.value for universe in StockUniverses]
 ALGORITHMS = [algorithm.value for algorithm in Algorithms]
-SWEEP_HEATMAP_METRICS = (PerfMetric.SHARPE, PerfMetric.IC)
+SWEEP_HEATMAP_METRICS = (PerfMetric.SHARPE, PerfMetric.INFO_RATIO)
 
 
 def _download(args: argparse.Namespace) -> None:
@@ -117,10 +117,10 @@ def build_parser() -> argparse.ArgumentParser:
 
     backtest = commands.add_parser("backtest", help="backtest a single strategy and print its latest allocation")
     backtest.add_argument("--dataset", choices=DATASETS, default=StockUniverses.SP500)
-    backtest.add_argument("--algorithm", choices=ALGORITHMS, default=Algorithms.LOLIN)
+    backtest.add_argument("--algorithm", choices=ALGORITHMS, default=Algorithms.SEV)
     backtest.add_argument("--weight-method", nargs="+", choices=ALL_WEIGHT_METHODS, default=["invvol"])
     backtest.add_argument("--n-stocks", type=int, default=5)
-    backtest.add_argument("--window", type=int, default=80, help="observation window length (trading days)")
+    backtest.add_argument("--window", type=int, default=40, help="observation window length (trading days)")
     backtest.add_argument("--rebalance", type=int, default=10, help="rebalancing interval (trading days)")
     backtest.add_argument("--start", default="2022-06-30", help="first trading date (YYYY-MM-DD)")
     backtest.set_defaults(handler=_backtest)

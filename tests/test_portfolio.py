@@ -4,7 +4,7 @@ import pytest
 
 from equity_strategy.definitions import WeightMethods
 from equity_strategy.portfolio.metrics import PerfMetric
-from equity_strategy.portfolio.portfolio import CASH, Portfolio
+from equity_strategy.portfolio.portfolio import CASH, Portfolio, weekly_volatility
 
 
 def _target(quantities):
@@ -93,19 +93,48 @@ def _selection():
 @pytest.mark.parametrize("method", [WeightMethods.EQ, WeightMethods.MKTCAP, WeightMethods.INV_VOL,
                                     WeightMethods.ERC])
 def test_compute_weights_are_fully_invested(method):
+    days = pd.bdate_range("2019-01-01", "2021-12-31", tz="UTC")
+    returns = pd.DataFrame(np.random.default_rng(2).normal(0, [0.01, 0.02], (len(days), 2)), index=days,
+                           columns=["A", "B"])
     volatility = pd.DataFrame({"A": [0.01, 0.01], "B": [0.02, 0.02]})
     allocation = Portfolio(endowment=1_000).compute_weights(
         _selection(), method, risk_aversion=None, max_leverage=1.0,
-        market_cap=pd.Series({"A": 3e9, "B": 1e9}), returns=volatility, volatility=volatility)
+        market_cap=pd.Series({"A": 3e9, "B": 1e9}), returns=returns, volatility=volatility)
 
     assert allocation["Weight"].sum() == pytest.approx(1.0)
     np.testing.assert_allclose(allocation["Quantity"], 1_000 * allocation["Weight"] / allocation["Price"])
 
 
-def test_inverse_volatility_weights_are_inversely_proportional_to_volatility():
-    volatility = pd.DataFrame({"A": [0.01], "B": [0.02]})
+def _wednesday_returns(start, end, size):
+    """Daily returns that are zero except on Wednesdays, alternately +size and -size."""
+    days = pd.bdate_range(start, end, tz="UTC")
+    wednesdays = days.weekday == 2
+    returns = pd.Series(0.0, index=days)
+    returns[wednesdays] = size * np.where(np.arange(wednesdays.sum()) % 2 == 0, 1, -1)
+    return returns
+
+
+def test_weekly_volatility_uses_whole_wednesday_weeks_of_the_last_three_years():
+    a = _wednesday_returns("2019-01-01", "2023-06-30", 0.01)  # ends on a Friday
+    a[a.index < pd.Timestamp("2020-06-01", tz="UTC")] = 0.5  # older than three years: ignored
+    a[a.index > pd.Timestamp("2023-06-28", tz="UTC")] = 0.5  # after the last Wednesday: ignored
+    returns = pd.DataFrame({"A": a, "B": 2 * a})
+    returns["NEW"] = np.where(returns.index > pd.Timestamp("2021-06-01", tz="UTC"), a, np.nan)  # < 120 weeks
+
+    volatility = weekly_volatility(returns)
+
+    n_weeks = 52 * 3
+    expected = 0.01 * np.sqrt(n_weeks / (n_weeks - 1))  # +-1% alternating, sample standard deviation
+    assert volatility["A"] == pytest.approx(expected)
+    assert volatility["B"] == pytest.approx(2 * expected)
+    assert np.isnan(volatility["NEW"])
+
+
+def test_inverse_volatility_weights_are_inversely_proportional_to_weekly_volatility():
+    a = _wednesday_returns("2020-01-01", "2023-06-30", 0.01)
     allocation = Portfolio().compute_weights(_selection(), WeightMethods.INV_VOL, None, 1.0,
-                                             returns=volatility, volatility=volatility)
+                                             returns=pd.DataFrame({"A": a, "B": 2 * a}),
+                                             volatility=pd.DataFrame())
     assert allocation.loc["A", "Weight"] == pytest.approx(2 * allocation.loc["B", "Weight"])
 
 
@@ -136,10 +165,8 @@ def test_erc_weights_of_uncorrelated_stocks_are_inverse_volatility():
 
     erc = Portfolio().compute_weights(_selection3(), WeightMethods.ERC, None, 1.0, returns=returns,
                                       volatility=volatility)["Weight"]
-    inverse_volatility = Portfolio().compute_weights(_selection3(), WeightMethods.INV_VOL, None, 1.0,
-                                                     returns=returns, volatility=volatility)["Weight"]
 
-    np.testing.assert_allclose(erc, inverse_volatility, atol=0.01)  # sample correlations are close to zero
+    np.testing.assert_allclose(erc, [4 / 7, 2 / 7, 1 / 7], atol=0.01)  # sample correlations are close to zero
 
 
 def test_erc_weights_of_an_empty_selection_are_empty():

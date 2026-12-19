@@ -19,6 +19,10 @@ MAD_TO_STD = 0.6745  # median absolute deviation of a standard normal variable
 SCOTT_FACTOR = 1.059
 CV_BANDWIDTH_POINTS = 21
 CV_BANDWIDTH_RANGE = 10.0  # candidates span [bw_ref / range, bw_ref * range]
+# points of the grid on which densities and the SEV integral are evaluated (odd, for Simpson's rule): a fixed size
+# keeps the cost linear in the number of observations
+GRID_POINTS = 257
+SEV_CHUNK_COLUMNS = 4  # columns scored together: a small (columns x grid x observations) kernel array stays in cache
 
 _pandarallel_initialized = False
 
@@ -38,11 +42,10 @@ def kernel_density(samples: np.ndarray, points: np.ndarray, bandwidth: float) ->
 
 
 def kernel_density_support(samples: np.ndarray, bandwidth: float) -> tuple[np.ndarray, float]:
-    """Evaluation grid (power-of-two size) covering the data plus a margin, and its step."""
-    grid_size = int(2 ** np.ceil(np.log2(10.0 * len(samples))))
+    """Evaluation grid of ``GRID_POINTS`` points covering the data plus a margin, and its step."""
     lower = np.min(samples) - KERNEL_SUPPORT_CUT * bandwidth
     upper = np.max(samples) + KERNEL_SUPPORT_CUT * bandwidth
-    grid, step = np.linspace(lower, upper, grid_size, retstep=True)
+    grid, step = np.linspace(lower, upper, GRID_POINTS, retstep=True)
     return grid, step
 
 
@@ -56,18 +59,21 @@ def nadaraya_watson(x: np.ndarray, y: np.ndarray, points: np.ndarray,
     return weighted_y / density, density
 
 
-def scott_bandwidth(samples: np.ndarray) -> float:
-    """Scott's rule of thumb with a robust (MAD-based) scale estimate; NaN if the scale is undefined."""
+def scott_bandwidths(samples: np.ndarray) -> np.ndarray:
+    """Scott's rule of thumb with a robust (MAD-based) scale estimate for every column of ``samples``.
+
+    The range replaces a zero MAD; the bandwidth is NaN where the scale is undefined.
+    """
     with warnings.catch_warnings():
         warnings.simplefilter("ignore", category=RuntimeWarning)
-        sigma = np.nanmedian(np.abs(samples - np.nanmedian(samples))) / MAD_TO_STD
+        sigma = np.nanmedian(np.abs(samples - np.nanmedian(samples, axis=0)), axis=0) / MAD_TO_STD
+        sigma = np.where(sigma > 0, sigma, np.ptp(samples, axis=0))
+    return np.where(sigma > 0, SCOTT_FACTOR * sigma * len(samples) ** (-0.2), np.nan)
 
-    if sigma <= 0:
-        sigma = np.ptp(samples)
 
-    if sigma > 0:
-        return SCOTT_FACTOR * sigma * len(samples) ** (-0.2)
-    return np.nan
+def scott_bandwidth(samples: np.ndarray) -> float:
+    """Scott's bandwidth of one sample (see :func:`scott_bandwidths`)."""
+    return float(scott_bandwidths(np.asarray(samples, dtype=float)[:, None])[0])
 
 
 def cross_validated_bandwidth(samples: np.ndarray, bandwidth_ref: float,
@@ -102,17 +108,67 @@ def dependence_score(x: np.ndarray, y: np.ndarray,
     if method != CorrelationMethods.SEV:
         raise ValueError(f"Correlation method not implemented: {method}")
 
-    bandwidth = scott_bandwidth(x)
-    if np.isnan(bandwidth):
-        return np.nan
+    x = np.asarray(x, dtype=float)
+    return float(sev_scores(x[:, None], y, cv_bandwidth=cv_bandwidth)[0])
+
+
+def sev_scores(features: np.ndarray, target: np.ndarray, cv_bandwidth: bool = False) -> np.ndarray:
+    """SEV score of ``target`` on every column of ``features`` (observations x columns), all columns at once.
+
+    The score is NaN for columns with missing values or no spread, and for every column if ``target`` has
+    missing values.
+    """
+    x = np.asarray(features, dtype=float)
+    y = np.asarray(target, dtype=float)
+    n_obs, n_columns = x.shape
+    scores = np.full(n_columns, np.nan)
+    if n_obs < 2 or np.isnan(y).any():
+        return scores
+
+    bandwidths = scott_bandwidths(x)
+    valid = np.isfinite(bandwidths) & ~np.isnan(x).any(axis=0)
     if cv_bandwidth:
-        bandwidth = cross_validated_bandwidth(x, bandwidth)
+        for column in np.flatnonzero(valid):
+            bandwidths[column] = cross_validated_bandwidth(x[:, column], bandwidths[column])
 
-    grid, step = kernel_density_support(x, bandwidth)
-    conditional_mean, density = nadaraya_watson(x, y, grid, bandwidth)
+    unit_grid = np.linspace(0.0, 1.0, GRID_POINTS)
+    simpson_weights = np.ones(GRID_POINTS)
+    simpson_weights[1:-1:2], simpson_weights[2:-1:2] = 4.0, 2.0
+    simpson_weights /= 3.0
+    y_mean, y_variance = y.mean(), y.var(ddof=1)
+    valid_columns = np.flatnonzero(valid)
+    for start in range(0, len(valid_columns), SEV_CHUNK_COLUMNS):
+        columns = valid_columns[start:start + SEV_CHUNK_COLUMNS]
+        samples = x[:, columns].T  # (columns, observations)
+        bandwidth = bandwidths[columns][:, None]
+        lower = samples.min(axis=1, keepdims=True) - KERNEL_SUPPORT_CUT * bandwidth
+        upper = samples.max(axis=1, keepdims=True) + KERNEL_SUPPORT_CUT * bandwidth
+        grid = lower + (upper - lower) * unit_grid  # (columns, grid points)
+        step = (upper - lower)[:, 0] / (GRID_POINTS - 1)
 
-    explained_second_moment = np.sum(conditional_mean ** 2 * density) * step
-    return float((explained_second_moment - y.mean() ** 2) / y.var(ddof=1))
+        # Nadaraya-Watson regression on the grid; the kernel's normalization cancels in the conditional mean
+        u = (grid[:, :, None] - samples[:, None, :]) / bandwidth[:, :, None]
+        kernel = np.exp(-0.5 * u * u)  # (columns, grid points, observations)
+        mass = kernel.sum(axis=2)
+        conditional_mean = np.divide(kernel @ y, mass, out=np.zeros_like(mass), where=mass > 0)
+        density = mass / (n_obs * bandwidth * np.sqrt(2 * np.pi))
+
+        # Simpson's rule: the integrand is not negligible at the ends of the support (KERNEL_SUPPORT_CUT
+        # bandwidths beyond the data), so a plain sum would converge only linearly in the grid step
+        explained_second_moment = (conditional_mean ** 2 * density) @ simpson_weights * step
+        scores[columns] = (explained_second_moment - y_mean ** 2) / y_variance
+    return scores
+
+
+def linear_correlations(features: np.ndarray, target: np.ndarray) -> np.ndarray:
+    """Pearson correlation of ``target`` with every column of ``features``; NaN for columns with missing values."""
+    x = np.asarray(features, dtype=float)
+    y = np.asarray(target, dtype=float)
+    x_centered = x - x.mean(axis=0)
+    y_centered = y - y.mean()
+    with np.errstate(invalid="ignore", divide="ignore"):
+        correlations = y_centered @ x_centered / np.sqrt((x_centered ** 2).sum(axis=0) * (y_centered ** 2).sum())
+    return np.clip(correlations, -1.0, 1.0)
 
 
 def _column_dependence_score(column: pd.Series, target: pd.Series,
@@ -128,9 +184,17 @@ def dependence_scores(features: pd.DataFrame, target: pd.Series,
                       cv_bandwidth: bool = False, parallel: bool = False) -> pd.Series:
     """Dependence score of ``target`` on each column of ``features``.
 
-    ``parallel`` uses pandarallel. It pays off only with fork-based multiprocessing (Linux/WSL):
+    SEV and linear scores are computed for all columns at once. ``parallel`` only applies to the other methods,
+    scored column by column with pandarallel. It pays off only with fork-based multiprocessing (Linux/WSL):
     on Windows, starting the workers costs seconds per call, far more than the scores themselves.
     """
+    if method == CorrelationMethods.SEV:
+        return pd.Series(sev_scores(features.to_numpy(dtype=float), target.to_numpy(dtype=float), cv_bandwidth),
+                         index=features.columns)
+    if method == CorrelationMethods.LINEAR:
+        return pd.Series(linear_correlations(features.to_numpy(dtype=float), target.to_numpy(dtype=float)),
+                         index=features.columns)
+
     args = (target, method, cv_bandwidth)
     if not parallel:
         return features.apply(_column_dependence_score, args=args)

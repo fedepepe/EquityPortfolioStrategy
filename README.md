@@ -7,7 +7,7 @@ Each strategy:
 2. **Weights** the selected stocks with one or more weighting methods.
 3. **Rebalances** every `rebalance_interval` trading days. The backtest includes fixed and proportional transaction fees and a data lag.
 
-The framework reports performance against the market index: annualized return, volatility, Sharpe, Sortino, STARR, information coefficient, alpha/beta, drawdown, turnover and Fama-French factors. It can also compute the current allocation of the production strategies.
+The framework reports performance against the market index: annualized return, volatility, Sharpe, Sortino, STARR, information ratio, alpha/beta, drawdown, turnover and Fama-French factors. It can also compute the current allocation of the production strategies.
 
 ## Stock-selection algorithms (`definitions.Algorithms`)
 
@@ -53,7 +53,7 @@ python -m equity_strategy <command> [options]      # or: equity-strategy <comman
 | `download [--datasets ...]` | Download the latest intraday and daily prices, and stock info, from Yahoo Finance |
 | `download-info [--datasets ...]` | Download per-ticker info (`yf.Ticker.info`) only |
 | `backtest` | Backtest one strategy, plot cumulative wealth and print the latest allocation. Options: `--dataset --algorithm --weight-method --n-stocks --window --rebalance --start` |
-| `sweep [--method multi-start\|grid] [--download]` | Parameter sweep over `strategies.SWEEP_STRATEGIES`. `multi-start` writes alpha/beta over 5 start dates to `*_ic.txt`; `grid` saves all metrics to a results pickle and plots Sharpe and IC heatmaps |
+| `sweep [--method multi-start\|grid] [--download]` | Parameter sweep over `strategies.SWEEP_STRATEGIES`. `multi-start` writes alpha/beta over 5 start dates to `*_ic.txt`; `grid` saves all metrics to a results pickle and plots Sharpe and information-ratio heatmaps |
 | `plot-sweep [--dataset] [--results-file]` | Re-plot heatmaps of saved grid-sweep results (default: latest file) |
 | `allocate` | Compute the current weights of `strategies.TOP_STRATEGIES` and save them to `predictions/*.xlsx` |
 | `backup [destination] [--datasets ...] [--execute]` | Copy the data files the code needs, and move raw downloads already stored in them, to `<destination>/<dataset>` (default destination: `config.BACKUP_ROOT`, `E:\Yahoo Finance Data`). Shows the plan only unless `--execute` is given; stops without changing anything if a download is running or a raw file is not fully stored. Run it after a download has finished. |

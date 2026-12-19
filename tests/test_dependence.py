@@ -27,7 +27,7 @@ def test_sev_is_high_for_nonlinear_dependence_and_low_for_independence():
 
 
 def _sev_reference(x, y):
-    """Point-by-point implementation of the SEV estimator, as originally written."""
+    """Point-by-point implementation of the SEV estimator, integrated with Simpson's rule."""
     bandwidth = dependence.scott_bandwidth(x)
     grid, step = dependence.kernel_density_support(x, bandwidth)
     conditional_mean, density = np.empty(len(grid)), np.empty(len(grid))
@@ -35,7 +35,18 @@ def _sev_reference(x, y):
         kernel = dependence.gaussian_kernel((point - x) / bandwidth) / bandwidth
         density[i] = sum(kernel) / len(x)
         conditional_mean[i] = sum(kernel * y) / len(x) / density[i]
-    return (sum(conditional_mean ** 2 * density) * step - y.mean() ** 2) / y.var(ddof=1)
+    integrand = conditional_mean ** 2 * density
+    integral = (integrand[0] + 4 * sum(integrand[1:-1:2]) + 2 * sum(integrand[2:-1:2]) + integrand[-1]) * step / 3
+    return (integral - y.mean() ** 2) / y.var(ddof=1)
+
+
+def test_sev_integral_has_converged_on_the_grid(monkeypatch):
+    rng = np.random.default_rng(10)
+    x = rng.standard_t(df=3, size=120)  # fat tails: a wide support relative to the bandwidth
+    y = np.sin(2 * x) + 0.3 * rng.normal(size=120)
+    score = dependence.dependence_score(x, y)
+    monkeypatch.setattr(dependence, "GRID_POINTS", 8193)
+    assert score == pytest.approx(dependence.dependence_score(x, y), abs=1e-5)
 
 
 def test_sev_matches_reference_implementation():
@@ -70,6 +81,43 @@ def test_cross_validated_bandwidth_matches_explicit_leave_one_out():
         risks.append(integral - 2 / len(samples) * leave_one_out)
 
     assert dependence.cross_validated_bandwidth(samples, bandwidth_ref) == pytest.approx(candidates[np.argmin(risks)])
+
+
+def _features_with_gaps(rng, n_obs=70):
+    target = np.sin(rng.normal(size=n_obs)) + 0.2 * rng.normal(size=n_obs)
+    features = rng.normal(size=(n_obs, 40))
+    features[:, :20] += 0.5 * target[:, None] ** 2  # some dependent columns
+    features[5, 3] = np.nan  # a missing value
+    features[:, 7] = 1.0  # no spread
+    return features, target
+
+
+def test_sev_scores_of_all_columns_match_the_reference_column_by_column():
+    features, target = _features_with_gaps(np.random.default_rng(7))
+
+    scores = dependence.sev_scores(features, target)
+
+    assert np.isnan(scores[3]) and np.isnan(scores[7])
+    valid = [i for i in range(features.shape[1]) if i not in (3, 7)]
+    reference = [_sev_reference(features[:, i], target) for i in valid]
+    np.testing.assert_allclose(scores[valid], reference, rtol=1e-10)
+
+
+def test_sev_scores_are_nan_when_the_target_has_missing_values():
+    features, target = _features_with_gaps(np.random.default_rng(8))
+    target[0] = np.nan
+    assert np.isnan(dependence.sev_scores(features, target)).all()
+
+
+def test_linear_correlations_match_numpy_column_by_column():
+    features, target = _features_with_gaps(np.random.default_rng(9))
+
+    correlations = dependence.linear_correlations(features, target)
+
+    assert np.isnan(correlations[3]) and np.isnan(correlations[7])
+    valid = [i for i in range(features.shape[1]) if i not in (3, 7)]
+    np.testing.assert_allclose(correlations[valid], [np.corrcoef(features[:, i], target)[0, 1] for i in valid],
+                               rtol=1e-12)
 
 
 def test_dependence_scores_scores_every_column():

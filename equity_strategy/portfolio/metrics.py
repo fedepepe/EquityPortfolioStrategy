@@ -19,7 +19,7 @@ class PerfMetric(Enum):
     ANN_MEAN_EXC_RET = auto()
     VOLATILITY = auto()
     SHARPE = auto()
-    IC = auto()
+    INFO_RATIO = auto()  # active return over tracking error vs the market
     SORTINO = auto()
     STAR = auto()
     DRAWDOWN = auto()
@@ -48,7 +48,7 @@ _METRIC_TEMPLATES = {
     PerfMetric.ANN_MEAN_EXC_RET: MetricResult(label="xret", format="+.2%"),
     PerfMetric.VOLATILITY: MetricResult(label="volat", format=".2%", rev_color_scale=True),
     PerfMetric.SHARPE: MetricResult(label="sharpe"),
-    PerfMetric.IC: MetricResult(label="i.c."),
+    PerfMetric.INFO_RATIO: MetricResult(label="i.r."),
     PerfMetric.SORTINO: MetricResult(label="sortino"),
     PerfMetric.STAR: MetricResult(label="starr", format=".4f"),
     PerfMetric.TURNOVER: MetricResult(label="trnovr", format=".2%", rev_color_scale=True),

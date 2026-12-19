@@ -206,6 +206,27 @@ def test_failed_stock_info_download_saves_no_snapshot(tmp_path, monkeypatch, cap
     assert "No stock information was downloaded" in caplog.text
 
 
+def test_market_caps_are_the_last_values_observed_before_each_day(tmp_path):
+    loader = YahooDataDownloader("SP500", data_dir=tmp_path)
+    # the older file: daily values, the last one overlapping the first stock-info snapshot
+    pd.DataFrame({"A": [1.0, 2.0, 99.0]}, index=pd.to_datetime(["2021-03-25", "2021-03-26", "2021-12-09"])
+                 ).to_pickle(loader.market_cap_file)
+    snapshot = {"2021-12-09": pd.DataFrame({"marketCap": [10.0]}, index=["A"]),
+                "2021-12-16": pd.DataFrame({"marketCap": [None, 50.0]}, index=["A", "B"]),  # A missing
+                "2021-12-23": pd.DataFrame({"marketCap": [30.0, 60.0]}, index=["A", "B"])}
+    pd.to_pickle(snapshot, loader.stock_info_file)
+    days = pd.DatetimeIndex(["2021-03-25", "2021-03-26", "2021-03-29", "2021-12-09", "2021-12-10",
+                             "2021-12-17", "2021-12-23", "2021-12-24"], tz="UTC")
+
+    caps = loader.market_cap_history(days)
+
+    assert list(caps.index) == list(days)
+    assert caps["A"].tolist()[0] != caps["A"].tolist()[0]  # NaN: nothing observed before 2021-03-25
+    assert caps["A"].tolist()[1:] == [1.0, 2.0, 2.0, 10.0, 10.0, 10.0, 30.0]
+    assert caps["B"].isna().tolist() == [True] * 5 + [False] * 3  # no backfill before its first snapshot
+    assert caps["B"].dropna().tolist() == [50.0, 50.0, 60.0]
+
+
 def test_currencies_come_from_the_latest_stock_info_that_has_them(tmp_path):
     loader = YahooDataDownloader("STOXXE600", data_dir=tmp_path)
     assert loader.get_currencies().empty  # no stock info yet

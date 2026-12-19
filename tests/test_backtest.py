@@ -13,7 +13,9 @@ from equity_strategy import cli
 from equity_strategy.backtest import results as results_io
 from equity_strategy.backtest.backtest import MARKET, PortfolioBacktest
 from equity_strategy.definitions import Algorithms, WeightMethods
+from equity_strategy.portfolio import portfolio as portfolio_module
 from equity_strategy.portfolio.metrics import MetricResult, PerfMetric
+from equity_strategy.selection.stock_picker import StockPicker
 
 WEIGHT_METHODS = [WeightMethods.EQ, WeightMethods.INV_VOL, WeightMethods.METRIC]
 
@@ -26,7 +28,8 @@ def _backtest(frames, tmp_path, **options):
     return PortfolioBacktest(dataset="TEST", **frames, **defaults)
 
 
-def test_single_backtest_tracks_every_portfolio(market_frames, tmp_path):
+def test_single_backtest_tracks_every_portfolio(market_frames, tmp_path, monkeypatch):
+    monkeypatch.setattr(portfolio_module, "MIN_WEEKLY_RETURNS", 10)  # the synthetic history is short
     backtest = _backtest(market_frames, tmp_path)
     assert not backtest.parametric_sweep
 
@@ -129,6 +132,34 @@ def test_allocate_returns_one_target_per_weight_method(market_frames, tmp_path):
     assert set(targets) == set(WEIGHT_METHODS)
     for allocation in targets.values():
         assert {"Weight", "Quantity", "Price"} <= set(allocation.columns)
+
+
+def test_runs_differing_in_stocks_and_rebalancing_share_the_stock_ranking(market_frames, tmp_path, monkeypatch):
+    calls = []
+    original_ranking = StockPicker.ranking
+
+    def counted_ranking(self, *args, **kwargs):
+        calls.append(self.returns.index[-1])
+        return original_ranking(self, *args, **kwargs)
+
+    monkeypatch.setattr(StockPicker, "ranking", counted_ranking)
+    options = dict(algorithms=Algorithms.LOLIN, weight_methods=[WeightMethods.EQ])
+    runs = [(3, 10), (5, 20)]
+
+    shared = _backtest(market_frames, tmp_path, **options)
+    values = {}
+    for n_stocks, rebalance in runs:
+        shared.set_run(n_stocks, 30, Algorithms.LOLIN, rebalance)
+        shared.run_single()
+        values[n_stocks, rebalance] = shared.portfolios[WeightMethods.EQ].value_history
+
+    # the 20-day rebalancing dates are a subset of the 10-day ones: one ranking per 10-day date
+    assert len(calls) == len(shared.dates[1::10]) == len(set(calls))
+    for n_stocks, rebalance in runs:
+        fresh = _backtest(market_frames, tmp_path, **options)
+        fresh.set_run(n_stocks, 30, Algorithms.LOLIN, rebalance)
+        fresh.run_single()
+        pd.testing.assert_series_equal(fresh.portfolios[WeightMethods.EQ].value_history, values[n_stocks, rebalance])
 
 
 def test_grid_sweep_saves_results_that_can_be_reloaded(market_frames, tmp_path):

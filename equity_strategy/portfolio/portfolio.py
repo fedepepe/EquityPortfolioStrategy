@@ -18,6 +18,27 @@ DEFAULT_ENDOWMENT = 1e5
 BUY, SELL = "buy", "sell"
 TRADE_COLUMNS = ["Date", "Ticker", "Operation", "Quantity", "Price", "Value", "Fees"]
 
+# Inverse-volatility weights: volatility of Wednesday-to-Wednesday returns over the last few years
+WEEKLY_VOLATILITY_YEARS = 3
+MIN_WEEKLY_RETURNS = 120  # of the 156 weeks in three years; stocks with fewer are not weighted
+
+
+def weekly_volatility(returns: pd.DataFrame) -> pd.Series:
+    """Standard deviation of each stock's weekly returns, Wednesday close to Wednesday close.
+
+    ``returns`` are daily returns up to the last observable day. Only whole weeks are used, ending on the
+    last Wednesday, over at most ``WEEKLY_VOLATILITY_YEARS``; a week whose Wednesday is a holiday ends
+    on the day before. NaN for stocks with fewer than ``MIN_WEEKLY_RETURNS`` weekly returns.
+    """
+    if returns.empty:
+        return pd.Series(np.nan, index=returns.columns)
+    days = returns.index
+    last_wednesday = days[-1].normalize() - pd.Timedelta(days=(days[-1].weekday() - 2) % 7)
+    first_day = last_wednesday - pd.Timedelta(weeks=52 * WEEKLY_VOLATILITY_YEARS)
+    daily = returns[(days > first_day) & (days < last_wednesday + pd.Timedelta(days=1))]
+    weekly = (1 + daily).resample("W-WED").prod(min_count=1) - 1
+    return weekly.std().where(weekly.count() >= MIN_WEEKLY_RETURNS)
+
 
 class Portfolio:
     """A cash-and-stocks portfolio traded in whole shares with fixed plus proportional fees."""
@@ -199,7 +220,9 @@ class Portfolio:
         allocation = selection.copy()
         if method == WeightMethods.MKTCAP:
             allocation["MktCap"] = market_cap.reindex(allocation.index).fillna(0)
-        elif method in (WeightMethods.INV_VOL, WeightMethods.ERC):
+        elif method == WeightMethods.INV_VOL:
+            allocation["Volat"] = weekly_volatility(returns[allocation.index])
+        elif method == WeightMethods.ERC:
             allocation["Volat"] = np.sqrt((volatility[allocation.index] ** 2).sum(skipna=False))
 
         # discard stocks without a price (or without the data the weighting method needs)
@@ -248,7 +271,7 @@ class Portfolio:
                 risk_free_return: RiskFreeReturn = 0,
                 min_acceptable_return: float = 0,
                 tail_level: float = 0.01) -> None:
-        """Compute all performance metrics (IC, alpha and beta only if ``market_returns`` is given)."""
+        """Compute all performance metrics (information ratio, alpha and beta only if ``market_returns`` is given)."""
         values = self.value_history
         stats = analysis.compute_returns_volat_sharpe(values, risk_free_return)
         self.metrics[PerfMetric.RETS].value = stats.returns
@@ -269,7 +292,7 @@ class Portfolio:
         self.metrics[PerfMetric.MAXDD].value = -drawdown.min()
 
         if market_returns is not None:
-            self.metrics[PerfMetric.IC].value = analysis.compute_info_ratio(values, market_returns)
+            self.metrics[PerfMetric.INFO_RATIO].value = analysis.compute_info_ratio(values, market_returns)
             alpha_beta = analysis.compute_alpha_beta(values, market_returns, risk_free_return)
             self.metrics[PerfMetric.ALPHA].value = alpha_beta.alpha
             self.metrics[PerfMetric.BETA].value = alpha_beta.beta

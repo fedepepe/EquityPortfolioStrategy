@@ -103,43 +103,50 @@ class StockPicker:
         self.market_cap = market_cap
         self.benchmark_fraction = benchmark_fraction
 
-    def pick_stocks(self, parallel: bool = False, cv_bandwidth: bool = False) -> pd.DataFrame:
+    @property
+    def _rule(self) -> _SelectionRule:
         try:
-            rule = _SELECTION_RULES[self.algorithm]
+            return _SELECTION_RULES[self.algorithm]
         except KeyError:
             raise ValueError(f"Unknown stock-selection algorithm: {self.algorithm!r}") from None
 
+    @property
+    def ranks_stocks(self) -> bool:
+        """Whether the selection is the top of a score ranking that does not depend on ``n_stocks``."""
+        return self._rule.method in ("momentum", "dependence")
+
+    def ranking(self, parallel: bool = False, cv_bandwidth: bool = False) -> pd.Series:
+        """Scores of the momentum and dependence-based algorithms, highest first (NaN scores dropped)."""
+        rule = self._rule
         if rule.method == "momentum":
-            return self._select_by_momentum(rule)
+            features = self.sharpe if rule.risk_managed else self.returns
+            scores = features.mean(skipna=False)
+        elif rule.method == "dependence":
+            # how well the stocks' excess features explain a high-Sharpe benchmark index
+            benchmark = self._high_sharpe_index(rule.risk_managed)
+            features = self.sharpe if rule.risk_managed else self.returns
+            features = features.subtract(benchmark, axis=0)
+            scores = dependence_scores(features, benchmark, method=rule.correlation,
+                                       cv_bandwidth=cv_bandwidth, parallel=parallel)
+        else:
+            raise ValueError(f"The {self.algorithm!r} algorithm does not rank stocks.")
+        return scores.sort_values(ascending=False).dropna()
+
+    def pick_stocks(self, parallel: bool = False, cv_bandwidth: bool = False,
+                    ranking: pd.Series | None = None) -> pd.DataFrame:
+        """Select the stocks; ``ranking`` reuses the output of :meth:`ranking` for the same data."""
+        rule = self._rule
+        if rule.method == "max_sharpe":
+            return self._select_max_sharpe()
+
+        scores = ranking if ranking is not None else self.ranking(parallel=parallel, cv_bandwidth=cv_bandwidth)
+        if not rule.long_only:
+            return _long_short_selection(scores, self.n_stocks)
+        selection = scores.head(self.n_stocks).to_frame("Metric")
+        selection["Pos"] = 1
         if rule.method == "dependence":
-            return self._select_by_dependence(rule, parallel=parallel, cv_bandwidth=cv_bandwidth)
-        return self._select_max_sharpe()
-
-    def _select_by_momentum(self, rule: _SelectionRule) -> pd.DataFrame:
-        features = self.sharpe if rule.risk_managed else self.returns
-        scores = features.mean(skipna=False).sort_values(ascending=False).dropna()
-
-        if not rule.long_only:
-            return _long_short_selection(scores, self.n_stocks)
-        selection = scores.head(self.n_stocks).to_frame("Metric")
-        selection["Pos"] = 1
+            selection = selection[selection["Metric"] > MIN_DEPENDENCE_SCORE]
         return selection
-
-    def _select_by_dependence(self, rule: _SelectionRule, parallel: bool, cv_bandwidth: bool) -> pd.DataFrame:
-        """Select stocks whose excess features best explain a high-Sharpe benchmark index."""
-        benchmark = self._high_sharpe_index(rule.risk_managed)
-        features = self.sharpe if rule.risk_managed else self.returns
-        features = features.subtract(benchmark, axis=0)
-
-        scores = dependence_scores(features, benchmark, method=rule.correlation,
-                                   cv_bandwidth=cv_bandwidth, parallel=parallel)
-        scores = scores.sort_values(ascending=False).dropna()
-
-        if not rule.long_only:
-            return _long_short_selection(scores, self.n_stocks)
-        selection = scores.head(self.n_stocks).to_frame("Metric")
-        selection["Pos"] = 1
-        return selection[selection["Metric"] > MIN_DEPENDENCE_SCORE]
 
     def _high_sharpe_index(self, risk_managed: bool) -> pd.Series:
         """Cap-weighted daily index of the stocks with the highest Sharpe ratio on each day.
@@ -149,15 +156,24 @@ class StockPicker:
         if self.market_cap is None:
             raise ValueError("Market-cap data is required by the dependence-based algorithms.")
 
-        index_values = []
-        for date, sharpe_row in self.sharpe.iterrows():
-            n_top = round(self.benchmark_fraction * sharpe_row.size)
-            top_sharpe = sharpe_row.sort_values(ascending=False).head(n_top).fillna(0)
-            caps = self.market_cap.loc[date].reindex(top_sharpe.index).fillna(0)
+        def aligned(frame: pd.DataFrame) -> np.ndarray:
+            return frame.reindex(index=self.sharpe.index, columns=self.sharpe.columns).to_numpy(dtype=float)
 
-            values = top_sharpe if risk_managed else self.returns.loc[date, top_sharpe.index]
-            index_values.append((values * caps).sum(skipna=False) / caps.sum())
+        sharpe = self.sharpe.to_numpy(dtype=float)
+        n_top = round(self.benchmark_fraction * sharpe.shape[1])
+        # each day's highest Sharpe ratios, missing ones last
+        top = np.argsort(np.where(np.isnan(sharpe), np.inf, -sharpe), axis=1, kind="stable")[:, :n_top]
 
+        def top_values(values: np.ndarray) -> np.ndarray:
+            return np.take_along_axis(values, top, axis=1)
+
+        top_sharpe = top_values(sharpe)
+        top_sharpe[np.isnan(top_sharpe)] = 0.0
+        caps = top_values(aligned(self.market_cap))
+        caps[np.isnan(caps)] = 0.0
+        values = top_sharpe if risk_managed else top_values(aligned(self.returns))
+        with np.errstate(invalid="ignore", divide="ignore"):
+            index_values = (values * caps).sum(axis=1) / caps.sum(axis=1)
         return pd.Series(index_values, index=self.sharpe.index, dtype=float)
 
     def _select_max_sharpe(self) -> pd.DataFrame:
