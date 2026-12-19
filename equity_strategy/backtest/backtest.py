@@ -188,6 +188,8 @@ class PortfolioBacktest:
         self.dates: pd.DatetimeIndex | None = None  # dates of the last run, starting from the initial one
         # target weights set at each rebalancing date of the last run, per weighting method
         self._weight_history: dict[str, dict[pd.Timestamp, pd.Series]] = {}
+        # stock rankings by (algorithm, window, date, lag, benchmark fraction, cv bandwidth), shared by all runs
+        self._ranking_cache: dict[tuple, pd.Series] = {}
         if self.weight_methods:
             self._init_portfolios(prices.index[0])
 
@@ -249,7 +251,15 @@ class PortfolioBacktest:
                              sharpe=window(self.sharpe),
                              market_cap=None if self.market_cap is None else window(self.market_cap),
                              benchmark_fraction=self.benchmark_fraction)
-        selection = picker.pick_stocks(parallel=self.parallel, cv_bandwidth=self.cv_bandwidth)
+        # the ranking depends on the algorithm, window and date only: runs that differ in the number of stocks or
+        # the rebalancing interval reuse it
+        ranking = None
+        if picker.ranks_stocks:
+            key = (self.algorithm, self.window_length, date, self.lag, self.benchmark_fraction, self.cv_bandwidth)
+            if key not in self._ranking_cache:
+                self._ranking_cache[key] = picker.ranking(parallel=self.parallel, cv_bandwidth=self.cv_bandwidth)
+            ranking = self._ranking_cache[key]
+        selection = picker.pick_stocks(parallel=self.parallel, cv_bandwidth=self.cv_bandwidth, ranking=ranking)
         selection["Price"] = [prices[ticker] for ticker in selection.index]
 
         # full history of the selected stocks for the optimization-based weighting methods
