@@ -6,7 +6,7 @@ Cached files, all under ``<PROJECT_ROOT>/<dataset>/``:
 - ``close_intraday_adj.pkl``      merged, back-adjusted intraday closes, keyed by day
 - ``prices_daily.pkl``            daily OHLCV (dividend/split adjusted)
 - ``stk_data_<date>.pkl`` / ``stk_data.pkl``  ``yf.Ticker.info`` snapshots
-- ``mktcap.pkl``                  market capitalization history
+- ``mktcap.pkl``                  market caps from 2021-03-25 to 2022-03, kept by an older version (read only)
 - ``retvol_daily_<date>.pkl``     daily returns / realized volatility / market cap (recomputed daily)
 - ``mkt_data_<date>.pkl``         benchmark index and returns (re-downloaded daily)
 """
@@ -129,7 +129,6 @@ class YahooDataDownloader:
 
         self.prices_intraday_prefix = self.data_dir / "prices_intraday_"
         self.stock_info_prefix = self.data_dir / "stk_data_"
-        self.market_cap_prefix = self.data_dir / "mktcap_"
         self.returns_volatility_prefix = self.data_dir / "retvol_daily_"
         self.market_data_prefix = self.data_dir / "mkt_data_"
 
@@ -291,21 +290,38 @@ class YahooDataDownloader:
         merged = yahoo_tools.merge_stk_data(self.stock_info_file, self.stock_info_prefix)
         _save_pickle(merged, self.stock_info_file)
 
-    def update_market_cap(self) -> None:
-        """Extract today's market capitalizations from the stock info snapshot and merge them into ``mktcap.pkl``.
-
-        Requires :meth:`download_stock_info` to have run today. Not part of :meth:`download_latest_data`.
-        """
-        today = dt.date.today()
-        stock_info, snapshot_date = pd.read_pickle(self._dated_file(self.stock_info_prefix, today))
-        if "marketCap" in stock_info.columns:
-            _save_pickle([stock_info["marketCap"], snapshot_date],
-                         self._dated_file(self.market_cap_prefix, snapshot_date))
-
-        market_cap = yahoo_tools.merge_mktcap_data(self.market_cap_file, self.market_cap_prefix)
-        _save_pickle(market_cap, self.market_cap_file)
-
     # ----- Loading -----
+
+    def market_cap_history(self, dates: pd.DatetimeIndex) -> pd.DataFrame:
+        """Market capitalization of each ticker on each of ``dates``: the last value observed before that day.
+
+        The observations are the ``marketCap`` field of the stock-info snapshots (``stk_data.pkl``) and,
+        before the first snapshot, the market caps kept by an older version of the code (``mktcap.pkl``).
+        A value is used from the day after its download and carried forward until the ticker's next
+        observation. Nothing is filled backwards: before a ticker's first observation it has no market cap.
+        """
+        rows = {}
+        if self.stock_info_file.is_file():
+            for day, info in pd.read_pickle(self.stock_info_file).items():
+                if "marketCap" in info.columns:
+                    caps = info["marketCap"]
+                    rows[pd.Timestamp(day)] = caps[~caps.index.duplicated(keep="last")]
+        observations = pd.DataFrame(rows).T
+        if self.market_cap_file.is_file():
+            older = pd.read_pickle(self.market_cap_file)
+            older.index = pd.DatetimeIndex(pd.to_datetime(older.index)).tz_localize(None)
+            if not observations.empty:
+                older = older[older.index < observations.index.min()]
+            observations = pd.concat([older, observations])
+        if observations.empty:
+            return pd.DataFrame(index=dates, dtype=float)
+
+        observations = observations.apply(pd.to_numeric, errors="coerce").sort_index()
+        observations.index = observations.index.normalize() + pd.Timedelta(days=1)  # usable from the next day
+        observations = observations[~observations.index.duplicated(keep="last")].ffill()
+        if dates.tz is not None:
+            observations.index = observations.index.tz_localize(dates.tz)
+        return observations.reindex(observations.index.union(dates)).ffill().reindex(dates)
 
     def get_stock_data(self) -> StockData:
         """Load prices and derived daily returns/volatility, recomputing the latter once per day."""
@@ -321,7 +337,7 @@ class YahooDataDownloader:
             close_intraday = {day: prices for day, prices in close_intraday.items()
                               if prices.size == 0 or prices.notna().to_numpy().mean() >= MIN_VALID_INTRADAY_FRACTION}
             returns, volatility = yahoo_tools.get_returns_volat(close_intraday, close)
-            market_cap = yahoo_tools.reindex_by_date(pd.read_pickle(self.market_cap_file), returns.index, bfill=True)
+            market_cap = self.market_cap_history(returns.index)
             _save_pickle([returns, volatility, market_cap], cache_file)
 
         self._delete_stale_files(self.returns_volatility_prefix, keep=cache_file)

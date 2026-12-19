@@ -191,19 +191,6 @@ def merge_stk_data(stock_info_file: Path, stock_info_prefix: Path) -> dict[str, 
     return stock_info_by_day
 
 
-def merge_mktcap_data(market_cap_file: Path, market_cap_prefix: Path) -> pd.DataFrame:
-    """Merge daily market-capitalization snapshots into a (date x ticker) DataFrame."""
-    market_cap = pd.read_pickle(market_cap_file) if market_cap_file.is_file() else pd.DataFrame()
-
-    for snapshot_file in sorted(market_cap_prefix.parent.glob(f"{market_cap_prefix.name}*.pkl")):
-        snapshot, snapshot_date = pd.read_pickle(snapshot_file)
-        if pd.Timestamp(snapshot_date) not in market_cap.index:
-            market_cap = pd.concat([market_cap, snapshot.rename(snapshot_date).to_frame().T])
-
-    market_cap.index = pd.DatetimeIndex(pd.to_datetime(market_cap.index.to_series()))
-    return market_cap
-
-
 def realized_volatility(close_intraday: pd.DataFrame, typical_n_obs: int) -> pd.Series:
     """Daily realized volatility from intraday prices.
 
