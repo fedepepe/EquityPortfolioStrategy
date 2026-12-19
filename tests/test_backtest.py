@@ -13,6 +13,7 @@ from equity_strategy import cli
 from equity_strategy.backtest import results as results_io
 from equity_strategy.backtest.backtest import MARKET, PortfolioBacktest
 from equity_strategy.definitions import Algorithms, WeightMethods
+from equity_strategy.portfolio import portfolio as portfolio_module
 from equity_strategy.portfolio.metrics import MetricResult, PerfMetric
 
 WEIGHT_METHODS = [WeightMethods.EQ, WeightMethods.INV_VOL, WeightMethods.METRIC]
@@ -26,7 +27,8 @@ def _backtest(frames, tmp_path, **options):
     return PortfolioBacktest(dataset="TEST", **frames, **defaults)
 
 
-def test_single_backtest_tracks_every_portfolio(market_frames, tmp_path):
+def test_single_backtest_tracks_every_portfolio(market_frames, tmp_path, monkeypatch):
+    monkeypatch.setattr(portfolio_module, "MIN_WEEKLY_RETURNS", 10)  # the synthetic history is short
     backtest = _backtest(market_frames, tmp_path)
     assert not backtest.parametric_sweep
 
