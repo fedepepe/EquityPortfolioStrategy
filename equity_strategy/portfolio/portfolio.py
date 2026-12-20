@@ -20,7 +20,7 @@ TRADE_COLUMNS = ["Date", "Ticker", "Operation", "Quantity", "Price", "Value", "F
 
 # Inverse-volatility weights: volatility of Wednesday-to-Wednesday returns over the last few years
 WEEKLY_VOLATILITY_YEARS = 3
-MIN_WEEKLY_RETURNS = 120  # of the 156 weeks in three years; stocks with fewer are not weighted
+MIN_WEEKLY_RETURNS = 60  # of the 156 weeks in three years; stocks with fewer are not weighted
 
 
 def weekly_volatility(returns: pd.DataFrame) -> pd.Series:
