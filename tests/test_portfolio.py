@@ -119,7 +119,7 @@ def test_weekly_volatility_uses_whole_wednesday_weeks_of_the_last_three_years():
     a[a.index < pd.Timestamp("2020-06-01", tz="UTC")] = 0.5  # older than three years: ignored
     a[a.index > pd.Timestamp("2023-06-28", tz="UTC")] = 0.5  # after the last Wednesday: ignored
     returns = pd.DataFrame({"A": a, "B": 2 * a})
-    returns["NEW"] = np.where(returns.index > pd.Timestamp("2021-06-01", tz="UTC"), a, np.nan)  # < 120 weeks
+    returns["NEW"] = np.where(returns.index > pd.Timestamp("2022-09-01", tz="UTC"), a, np.nan)  # < 60 weeks
 
     volatility = weekly_volatility(returns)
 
